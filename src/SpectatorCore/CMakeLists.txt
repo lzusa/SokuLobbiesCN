@@ -22,4 +22,9 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
       ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/../../tests
       -p test_spectator_native_core.py)
   set_tests_properties(NativeSpectatorProtocol PROPERTIES TIMEOUT 120)
+  add_test(NAME NativeReplayArchive
+    COMMAND ${CMAKE_COMMAND} -E env SOKU_NATIVE_CORE=$<TARGET_FILE:SokuSpectatorCore>
+      ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/../../tests
+      -p test_spectator_replay_archive.py)
+  set_tests_properties(NativeReplayArchive PROPERTIES TIMEOUT 30)
 endif()

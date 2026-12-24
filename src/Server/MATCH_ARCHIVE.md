@@ -51,3 +51,55 @@ main file while WAL writes are active. Stopping the archive/monitor does not
 stop spectator forwarding. Rolling back the core needs a coordinated core and
 control-plane restart and briefly interrupts spectators. Existing clients and
 lobby servers do not require updates. tmux does not imply boot-time autostart.
+
+## Optional local replay recording
+
+Run the recorder beside the core under the same service account. Its socket
+must be in a private, writable runtime directory and use a different path
+from the core control socket.
+
+The recorder needs read access to the existing review database at
+`/var/lib/soku-replay-review/reviews.sqlite3`. Use `--review-db PATH` on
+`serve` for a different location. Startup stops if the database cannot
+be checked. Sets marked `review_required` are exempt from automatic
+expiration, including the other games in the same session.
+
+```bash
+python3 -u spectator_replay_archive.py --directory /path/replays serve \
+  --ipc /path/runtime/replay.sock --min-free-mib 4096
+```
+
+Add these arguments to the existing core invocation:
+
+```text
+--replay-ipc /path/runtime/replay.sock --replay-sample-every 1
+```
+
+Use 1 to record all eligible matches. An interval of 10 samples roughly one
+in ten observed match generations. Leaving out the replay socket keeps
+recording disabled. The recorder uses a separate, nonblocking data path.
+Backfill requests are limited to one every 100 ms per sampled match while
+the recording socket is accepting data.
+
+Only matches with both decks and continuous input through the announced end
+are saved. Disconnects, discarded UDP input, recorder downtime, and switching
+matches before a missing tail can be fetched can all lead to an incomplete
+capture. The recorder logs incomplete and rejected captures. The output
+directory is private. Each continuous spectator session gets one ZIP with
+one `game-000001.rep`-style member per recorded game. Unprotected members expire
+five days after publication. Expired members are removed at startup and
+once per minute, and an empty ZIP is deleted. A disk reserve limits publication on the
+filesystem containing the replay files.
+
+Look up an unexpired archive using the local match row ID shown in deck alerts:
+
+```bash
+python3 spectator_replay_archive.py --directory /path/replays lookup \
+  --history /path/match-history.sqlite3 123
+```
+
+Unzip the archive to get the game client's `.rep` files. Add `--member` to
+the lookup command to get the filename for the specific game inside the ZIP.
+
+Check the first pilot files using the game client and compare the capture
+coverage, disk growth and spectator behavior before increasing the sample.

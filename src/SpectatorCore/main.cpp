@@ -102,6 +102,9 @@ struct Game {
     unsigned redirects=0; double deadline=0, candidateDeadline=0, nextSend=0, parentLast=0, nextChain=0, nextReplay=0, nextPunch=0, lastSync=0;
     Bytes success, matchData; uint32_t frame=0; unsigned char match=0, chars[2]={255,255}; uint16_t scores[2]={65535,65535};
     Bytes archiveKey; uint64_t archiveMatch=0, archivedMatch=0;
+    uint32_t replayFrontier=0, replayEnd=0;
+    double nextReplayBackfill=0, replayLastDelivery=0;
+    bool replayDelivered=false;
     std::map<std::string,Child> children; std::set<std::string> konniReplay;
 };
 class Core {
@@ -114,6 +117,36 @@ class Core {
     double nextTick=0;
     uint64_t archiveBoot=0, archiveSequence=0, archiveLost=0;
     std::deque<std::pair<uint64_t,Bytes>> archiveEvents;
+    int replayOutput=-1;
+    sockaddr_un replayDestination{};
+    unsigned replaySampleEvery;
+    // Two input words per frame, with room for two hours at 62 FPS.
+    static constexpr uint32_t maxReplayWords=2*62*60*60*2;
+    bool recordReplay(const Game &g) const {
+        return replayOutput>=0 && g.haveMatch &&
+            (g.generation+g.archiveMatch)%replaySampleEvery==0;
+    }
+    void exportReplay(Game &g, const unsigned char *data, size_t size, uint32_t start, uint32_t end) {
+        if(!recordReplay(g) || end>maxReplayWords || g.matchData.size()>100 || data[9]%2) return;
+        const auto announced=le32(data+4);
+        if(announced>maxReplayWords) return;
+        if(g.replayDelivered && std::max(announced,end)<=g.replayEnd) return;
+        const uint32_t pairEnd=(end+1)&~1U;
+        const uint32_t pairStart=(start+1)&~1U;
+        if(announced || g.replayEnd) g.replayEnd=std::max({g.replayEnd,announced,end});
+        if(pairEnd<=g.replayFrontier && !announced && !g.replayEnd) return;
+        Bytes packet;
+        put(packet,archiveBoot,8); put(packet,g.id,8); put(packet,g.generation,8); put(packet,g.archiveMatch,8);
+        put(packet,g.matchData.size(),2); packet.insert(packet.end(),g.matchData.begin(),g.matchData.end());
+        put(packet,g.replayEnd,4); packet.insert(packet.end(),data,data+size);
+        if(sendto(replayOutput,packet.data(),packet.size(),MSG_DONTWAIT|MSG_NOSIGNAL,
+                  reinterpret_cast<const sockaddr*>(&replayDestination),sizeof replayDestination)==
+                  static_cast<ssize_t>(packet.size())) {
+            g.replayLastDelivery=now();
+            if(pairStart<=g.replayFrontier && data[9]) g.replayFrontier=std::max(g.replayFrontier,pairEnd);
+            g.replayDelivered=g.replayEnd && g.replayFrontier>=g.replayEnd;
+        }
+    }
     void archive(Game &g) {
         if(g.archivedMatch==g.archiveMatch || !g.archiveMatch || g.success.size()<81) return;
         Bytes e; put(e,++archiveSequence,8); put(e,g.id,8); put(e,g.generation,8); put(e,g.archiveMatch,8);
@@ -190,7 +223,11 @@ class Core {
             size_t at=2; unsigned char chars[2]{}; uint16_t scores[2]{}; Bytes archiveKey=b;
             for(unsigned i=0;i<2;++i) { if(at+5>b.size() || b[at]>=20) return; chars[i]=b[at]; scores[i]=b[at+2]>=5 ? uint16_t(b[at+2]-5):65535; archiveKey[at+2]=0; at+=5+size_t(b[at+3])*2; }
             if(at+7>b.size()) return;
-            if(archiveKey!=g.archiveKey) { g.archiveKey=std::move(archiveKey); ++g.archiveMatch; }
+            if(archiveKey!=g.archiveKey) {
+                g.archiveKey=std::move(archiveKey); ++g.archiveMatch;
+                g.replayFrontier=g.replayEnd=0; g.nextReplayBackfill=g.replayLastDelivery=0;
+                g.replayDelivered=false;
+            }
             if(g.match!=b[at+6]) { g.match=b[at+6]; g.frame=0; }
             g.chars[0]=chars[0]; g.chars[1]=chars[1]; g.scores[0]=scores[0]; g.scores[1]=scores[1];
             g.matchData=b; g.haveMatch=true; matchPacket=true;
@@ -200,8 +237,10 @@ class Core {
             stream.next_out=out.data(); stream.avail_out=static_cast<uInt>(out.size());
             if(inflateInit(&stream)!=Z_OK) return;
             int result=inflate(&stream,Z_FINISH); bool valid=result==Z_STREAM_END && stream.avail_in==0 && stream.total_out>=10 && stream.total_out<=256 && out[9]<=100 && stream.total_out==10U+unsigned(out[9])*2;
+            const auto decodedSize=stream.total_out;
             inflateEnd(&stream); if(!valid) return;
             end=le32(out.data()); mid=out[8]; if(end<out[9]) return; start=end-out[9]; replayPacket=true;
+            if(g.haveMatch && mid==g.match) exportReplay(g,out.data(),decodedSize,start,end);
             if(g.haveMatch && mid==g.match && out[9] && end) { g.frame=std::max(g.frame,end); if(!g.verified) std::cout<<"session verified id="<<g.id<<std::endl; g.verified=true; archive(g); }
         } else if(b[0]==13) return;
         if(b.size()==5 && b[0]==0x21) { g.scores[0]=le16(b.data()+1); g.scores[1]=le16(b.data()+3); }
@@ -337,6 +376,11 @@ class Core {
                 if(t-g.parentLast>6) { closeGame(g); continue; }
                 if(t>=g.nextChain) { uint32_t capacity=4-static_cast<uint32_t>(g.children.size()); for(const auto &c:g.children) capacity+=std::max(4U,c.second.capacity); auto b=chain(capacity); send(upstream(g),g.target,b); for(const auto &c:g.children) send(c.second.fd,c.second.peer,b); g.nextChain=t+.5; }
                 if(t>=g.nextReplay) { Bytes b{14,11}; put(b,g.frame,4); b.push_back(g.match); send(upstream(g),g.target,b); g.nextReplay=t+.5; }
+                if(recordReplay(g) && !g.replayDelivered && g.replayFrontier<std::max(g.frame,g.replayEnd) &&
+                   t-g.replayLastDelivery<2 && t>=g.nextReplayBackfill) {
+                    Bytes request{14,11}; put(request,g.replayFrontier,4); request.push_back(g.match);
+                    send(upstream(g),g.target,request); g.nextReplayBackfill=t+.10;
+                }
             }
         }
         std::vector<int> expired;
@@ -417,8 +461,12 @@ class Core {
         for(int i=0;i<n;++i) { ++rx; rxBytes+=messages[static_cast<size_t>(i)].msg_len; if(messages[static_cast<size_t>(i)].msg_len>1023 || (messages[static_cast<size_t>(i)].msg_hdr.msg_flags&MSG_TRUNC)) { ++dropped; continue; } Endpoint e; e.a=addresses[static_cast<size_t>(i)]; e.length=messages[static_cast<size_t>(i)].msg_hdr.msg_namelen; receive(*it->second,reg.kind,reg.fd,e,Bytes(buffers[static_cast<size_t>(i)].begin(),buffers[static_cast<size_t>(i)].begin()+messages[static_cast<size_t>(i)].msg_len)); }
     }
 public:
-    Core(std::string pub,std::string binding,std::string path,uint16_t begin,uint16_t end,bool localTargets):publicIp(std::move(pub)),bindIp(std::move(binding)),ipcPath(std::move(path)),first(begin),last(end),allowPrivate(localTargets) {
+    Core(std::string pub,std::string binding,std::string path,uint16_t begin,uint16_t end,bool localTargets,
+         const std::string &replayPath,unsigned sampleEvery):publicIp(std::move(pub)),bindIp(std::move(binding)),
+         ipcPath(std::move(path)),first(begin),last(end),allowPrivate(localTargets),replaySampleEvery(sampleEvery) {
         if(first>last || !first || ipcPath.size()>=sizeof(sockaddr_un::sun_path)) throw std::runtime_error("invalid ports or IPC path");
+        if(replayPath.size()>=sizeof replayDestination.sun_path || replayPath==ipcPath || !sampleEvery)
+            throw std::runtime_error("invalid replay configuration");
         auto pubEndpoint=Endpoint::make(publicIp,first); if(pubEndpoint.family()!=AF_INET) throw std::runtime_error("public IP must be IPv4");
         ep=epoll_create1(EPOLL_CLOEXEC); if(ep<0) throw std::runtime_error("epoll create");
         control=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK|SOCK_CLOEXEC,0); if(control<0) throw std::runtime_error("control socket");
@@ -428,8 +476,14 @@ public:
         chmod(ipcPath.c_str(),0600); if(listen(control,16)<0) throw std::runtime_error("IPC listen"); add(control,Kind::Control);
         generation=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
         archiveBoot=generation;
+        if(!replayPath.empty()) {
+            replayDestination.sun_family=AF_UNIX;
+            memcpy(replayDestination.sun_path,replayPath.c_str(),replayPath.size()+1);
+            replayOutput=socket(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
+            if(replayOutput<0) std::cerr<<"replay archive socket unavailable"<<std::endl;
+        }
     }
-    ~Core() { for(auto &g:games) destroy(*g.second); while(!registrations.empty()) { int fd=registrations.begin()->second.fd; closeFd(fd); } if(ep>=0) ::close(ep); unlink(ipcPath.c_str()); }
+    ~Core() { for(auto &g:games) destroy(*g.second); while(!registrations.empty()) { int fd=registrations.begin()->second.fd; closeFd(fd); } if(replayOutput>=0) ::close(replayOutput); if(ep>=0) ::close(ep); unlink(ipcPath.c_str()); }
     void run() {
         std::cout<<"SokuSpectatorCore v1 IPC="<<ipcPath<<" UDP="<<first<<"-"<<last<<std::endl;
         std::array<epoll_event,128> events{};
@@ -442,10 +496,12 @@ public:
 };
 int main(int argc,char **argv) {
     try {
-        std::string pub="127.0.0.1",binding="0.0.0.0",path; unsigned first=5000,last=5999; bool local=false;
-        for(int i=1;i<argc;++i) { std::string arg=argv[i]; if(arg=="--allow-private-targets") { local=true; continue; } if(i+1>=argc) throw std::runtime_error("missing argument"); std::string value=argv[++i]; if(arg=="--public-ip") pub=value; else if(arg=="--bind") binding=value; else if(arg=="--ipc") path=value; else if(arg=="--first-port") first=static_cast<unsigned>(std::stoul(value)); else if(arg=="--last-port") last=static_cast<unsigned>(std::stoul(value)); else throw std::runtime_error("unknown argument"); }
-        if(path.empty() || first>65535 || last>65535) throw std::runtime_error("usage: --ipc PATH [--public-ip IP --first-port N --last-port N]");
+        std::string pub="127.0.0.1",binding="0.0.0.0",path,replayPath;
+        unsigned first=5000,last=5999,sampleEvery=1; bool local=false;
+        for(int i=1;i<argc;++i) { std::string arg=argv[i]; if(arg=="--allow-private-targets") { local=true; continue; } if(i+1>=argc) throw std::runtime_error("missing argument"); std::string value=argv[++i]; if(arg=="--public-ip") pub=value; else if(arg=="--bind") binding=value; else if(arg=="--ipc") path=value; else if(arg=="--replay-ipc") replayPath=value; else if(arg=="--replay-sample-every") { auto n=std::stoul(value); if(!n || n>65535) throw std::runtime_error("invalid replay sample interval"); sampleEvery=static_cast<unsigned>(n); } else if(arg=="--first-port") first=static_cast<unsigned>(std::stoul(value)); else if(arg=="--last-port") last=static_cast<unsigned>(std::stoul(value)); else throw std::runtime_error("unknown argument"); }
+        if(path.empty() || first>65535 || last>65535)
+            throw std::runtime_error("usage: --ipc PATH [--public-ip IP --first-port N --last-port N --replay-ipc PATH --replay-sample-every N]");
         signal(SIGTERM,stop); signal(SIGINT,stop); signal(SIGPIPE,SIG_IGN);
-        Core core(pub,binding,path,static_cast<uint16_t>(first),static_cast<uint16_t>(last),local); core.run(); return 0;
+        Core core(pub,binding,path,static_cast<uint16_t>(first),static_cast<uint16_t>(last),local,replayPath,sampleEvery); core.run(); return 0;
     } catch(const std::exception &e) { std::cerr<<"spectator core: "<<e.what()<<std::endl; return 1; }
 }
