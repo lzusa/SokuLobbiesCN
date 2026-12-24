@@ -55,7 +55,6 @@ struct ServerConnectionTestAccess {
 #endif
 	}
 	static void reset(Connection &c) { c._resetLobbyActivity(); }
-	static void idleEpoch(Connection &c, std::chrono::seconds age) { c._autoKickEpoch = std::chrono::steady_clock::now() - age; }
 	static void staleReport(Connection &c) { c._clientIdle.received -= 31s; }
 	static bool message(Connection &c, const Lobbies::PacketMessage &packet, size_t &size) { return c._handlePacket(packet, size); }
 	static void apply(Connection &c, OutboundQueue::Payload data, uint64_t generation) { c._applyQueued(std::move(data), generation); }
@@ -86,6 +85,7 @@ struct ServerTestAccess {
 		auto &machine = s._machines[0];
 		machine.players = {&a, &b}; machine.gameInProgress = true; machine.matchGeneration = 17; machine.host = &a;
 	}); }
+	static void join(Server &s, Connection &c) { owner(s, [&] { s._onPlayerJoinArcade(c, 0, true); }); }
 	static void leave(Server &s, Connection &c) { owner(s, [&] { s._leaveArcade(c); }); }
 	static void spectator(Server &s, Connection &c) { owner(s, [&] { c.setActiveMachine(0); s._machines[0].spectators.push_back(&c); }); }
 	static void configure(Server &s, const std::string &minutes) { owner(s, [&] { s._startAutoKickCmd(nullptr, {minutes}); }); }
@@ -278,43 +278,85 @@ static void networkGradePublication()
 	read(f.p2.peer, entry + "2");
 }
 
-static void clientIdlePriorityAndFallback()
+static void authoritativeIdle()
 {
 	LobbyFixture f;
-	ServerConnectionTestAccess::idleEpoch(*f.a, 2h);
 	ServerConnectionTestAccess::age(*f.a, 30min);
 	require(f.a->shouldAutoKick(20min), "legacy client stopped using server timer");
-	ServerTestAccess::message(f.server, *f.a, "/__idlecap");
-	require(f.a->shouldAutoKick(20min) && !f.a->getAutoKickSnapshot().clientReportPresent,
-		"capability probe reset inactivity or enabled client priority");
-	ServerTestAccess::message(f.server, *f.a, "/__idle 1800 0");
-	require(f.a->shouldAutoKick(20min), "idle report counted as chat activity");
-	f.a->setBattleSeatAutoKickExempt(true, "test-stale-seat");
-	f.a->startAutoKickMatch(42);
-	require(!f.a->shouldAutoKick(20min), "older report erased a newer machine transition");
-	ServerTestAccess::message(f.server, *f.a, "/__idle 1800 0");
-	require(f.a->shouldAutoKick(20min), "stale server exemption overrode fresh client timer");
-	ServerTestAccess::message(f.server, *f.a, "/__idle 0 1");
-	f.a->setBattleSeatAutoKickExempt(false, "test-peer-lost");
-	f.a->clearAutoKickMatch("test-peer-lost", false);
-	require(!f.a->shouldAutoKick(20min) && f.a->getAutoKickSnapshot().clientExempt,
-		"client playing exemption lost with peer lobby disconnect");
-	ServerConnectionTestAccess::age(*f.a, 30min);
+	for (const auto *control : {"/__idlecap", "/__blockcap", "/__blockreset", "/__blockready", "/__fwcap", "/__speccap"})
+		ServerTestAccess::message(f.server, *f.a, control);
+	require(f.a->shouldAutoKick(20min), "background sync reset inactivity");
+	ServerTestAccess::spectator(f.server, *f.a);
+	for (const auto *report : {"/__idle 0 1", "/__idle 0 0", "/__idle 3 0"}) {
+		ServerTestAccess::message(f.server, *f.a, report);
+		require(f.a->shouldAutoKick(20min), "unverified report reset spectator time");
+	}
 	ServerConnectionTestAccess::staleReport(*f.a);
-	require(!f.a->getAutoKickSnapshot().clientReportFresh && f.a->shouldAutoKick(20min),
-		"expired report did not fall back to server logic");
-	ServerTestAccess::message(f.server, *f.a, "/__idle 3 0");
-	ServerConnectionTestAccess::staleReport(*f.a);
-	require(!f.a->shouldAutoKick(20min), "fallback discarded client-confirmed activity");
+	require(!f.a->getAutoKickSnapshot().clientReportFresh && f.a->shouldAutoKick(20min), "expired report altered timer");
+	ServerTestAccess::message(f.server, *f.a, "hello");
+	f.a->reportClientIdle(1800, false);
+	require(!f.a->shouldAutoKick(20min), "late report erased chat");
 	ServerConnectionTestAccess::reset(*f.a);
 	require(!f.a->getAutoKickSnapshot().clientReportPresent, "new session retained report");
-	ServerConnectionTestAccess::idleEpoch(*f.a, 2h);
-	f.a->reportClientIdle(1800, false);
-	require(f.a->shouldAutoKick(20min), "fresh report ignored");
-	f.a->markActive("autokick-started");
-	require(!f.a->shouldAutoKick(20min), "autokick restart inherited old client duration");
 	f.a->reportClientIdle(999, true);
-	require(!f.a->getAutoKickSnapshot().clientExempt, "invalid exempt duration accepted");
+	require(!f.a->getAutoKickSnapshot().clientReportPresent, "invalid exempt duration accepted");
+
+	MessageAdmission limiter;
+	const auto now = MessageAdmission::Clock::now();
+	for (int i = 0; i < 6; ++i) require(limiter.admit("/help", 1024, now).allowed, "command budget");
+	require(!limiter.admit("/help", 1024, now).allowed, "commands not limited");
+	require(limiter.admit("/__idlecap", 1024, now).allowed, "capability shared command budget");
+	for (int i = 0; i < 5; ++i) require(limiter.admit("/__idle 0 1", 1024, now).allowed, "idle budget");
+	require(!limiter.admit("/__idle 0 1", 1024, now).allowed, "unlimited idle reports");
+}
+
+static void seatAndMatchProtection()
+{
+	LobbyFixture f;
+	ServerTestAccess::configure(f.server, "20");
+	ServerTestAccess::join(f.server, *f.a);
+	ServerConnectionTestAccess::age(*f.a, 30min);
+	ServerConnectionTestAccess::age(*f.b, 30min);
+	ServerTestAccess::join(f.server, *f.b); // Both fixture players are client-only.
+	require(!f.b->getActiveMachine() && f.b->shouldAutoKick(20min), "failed setup reset inactivity");
+	f.a->reportClientIdle(1800, false);
+	require(!f.a->shouldAutoKick(20min), "bad report overrode confirmed waiting seat");
+	ServerTestAccess::match(f.server, *f.a, *f.b);
+	for (auto player : {f.a, f.b}) {
+		ServerConnectionTestAccess::age(*player, 30min);
+		player->reportClientIdle(1800, false);
+		player->updateAutoKickBattleStatus(Lobbies::BATTLE_STATUS_IDLE);
+	}
+	ServerConnectionTestAccess::staleReport(*f.b);
+	ServerTestAccess::check(f.server);
+	require(!f.a->isClosing() && !f.b->isClosing(), "active match kicked on stale or conflicting report");
+	ServerTestAccess::leave(f.server, *f.a);
+	f.b->reportClientIdle(1800, false);
+	require(!f.b->shouldAutoKick(20min), "late report erased match end");
+	ServerConnectionTestAccess::age(*f.b, 30min);
+	f.b->reportClientIdle(0, true);
+	require(f.b->shouldAutoKick(20min), "closed match restored by late exemption");
+}
+
+static void directPlayProtection()
+{
+	LobbyFixture f;
+	ServerTestAccess::configure(f.server, "20");
+	ServerConnectionTestAccess::age(*f.a, 30min);
+	f.a->updateAutoKickBattleStatus(Lobbies::BATTLE_STATUS_PLAYING);
+	require(f.a->shouldAutoKick(20min), "unconfirmed PLAYING reset inactivity");
+	f.a->reportClientIdle(0, true);
+	require(f.a->getAutoKickSnapshot().directMatchExempt, "host list game not protected");
+	ServerConnectionTestAccess::age(*f.a, 30min);
+	ServerTestAccess::check(f.server);
+	require(!f.a->isClosing(), "host list player kicked");
+	f.a->updateAutoKickBattleStatus(Lobbies::BATTLE_STATUS_IDLE);
+	require(!f.a->getAutoKickSnapshot().exempt() && !f.a->shouldAutoKick(20min), "direct match end lost reset");
+	ServerTestAccess::spectator(f.server, *f.a);
+	ServerConnectionTestAccess::age(*f.a, 30min);
+	f.a->reportClientIdle(0, true);
+	f.a->updateAutoKickBattleStatus(Lobbies::BATTLE_STATUS_PLAYING);
+	require(f.a->shouldAutoKick(20min), "spectator was treated as direct player");
 }
 
 static void detachedRecovery()
@@ -324,6 +366,7 @@ static void detachedRecovery()
 	c.startAutoKickMatch(42);
 	c.detachAutoKickMatch("peer-lobby-disconnected");
 	ServerConnectionTestAccess::age(c, 30min);
+	c.reportClientIdle(1800, false);
 	c.updateAutoKickBattleStatus(Lobbies::BATTLE_STATUS_IDLE);
 	require(!c.shouldAutoKick(20min), "one IDLE report removed exemption");
 	ServerConnectionTestAccess::confirmNonPlaying(c);
@@ -1423,7 +1466,9 @@ int main(int argc, char **argv)
         {"fireworks administrator commands, timeline bounds and late join state",fireworksControls},
 		{"chat opponent notices use the two battle seats", chatOpponentUsesBattleSeats},
 		{"network grade deltas, sign-on snapshot and compatibility refresh", networkGradePublication},
-		{"client idle priority, legacy fallback and session isolation", clientIdlePriorityAndFallback},
+		{"server idle clock, internal messages and report isolation", authoritativeIdle},
+		{"failed entry, waiting seat and match protection", seatAndMatchProtection},
+		{"direct play protection and spectator exclusion", directPlayProtection},
 		{"detached recovery and renewal", detachedRecovery}, {"lease expiry", leaseExpiry},
 		{"host disconnect and explicit detached leave", hostDisconnectAndLeave}, {"explicit room close", explicitRoomClose},
 		{"spectator counting and waiting exemption", spectatorAndWaiting}, {"interval validation and stop", intervalAndStop},

@@ -524,7 +524,7 @@ void Server::_prepareConnectionHandlers(Connection &connection)
             }
             return;
         }
-		if (!IdleTracking::isControl(msg) && !SpectatorEndpoint::control(msg)) {
+		if (IdleTracking::userActivity(msg)) {
 			connection.markActive("message");
 		}
 		if (!msg.empty() && msg.front() == '/') {
@@ -1306,22 +1306,21 @@ bool Server::_onPlayerJoinArcade(Connection &connection, unsigned int aid, bool 
 	int openBattleSeat = !machine.players[0] ? 0 : (!machine.players[1] ? 1 : -1);
 	bool spectator = gameInProgress || openBattleSeat < 0;
 
-	connection.setActiveMachine(aid);
-	connection.clearAutoKickMatch("arcade-entry", false);
-	connection.setBattleSeatAutoKickExempt(!spectator, spectator ? "spectator-entry" : "battle-seat-entry");
-	connection.send(&msgPacket, sizeof(msgPacket));
-
 	if (!spectator) {
 		machine.players[openBattleSeat] = &connection;
 		if (machine.players[0] && machine.players[1] && !this->_startRoom(machine, connection)) {
 			sendDebug("this->_startRoom(machine) failed.");
 			machine.players[openBattleSeat] = nullptr;
-			connection.setBattleSeatAutoKickExempt(false, "battle-seat-start-failed");
-			connection.setNotPlaying();
-
 			return true;
 		}
-	} else {
+	}
+
+	// Commit the seat only once room setup has accepted the player.
+	connection.setActiveMachine(aid);
+	connection.clearAutoKickMatch("arcade-entry", false);
+	connection.setBattleSeatAutoKickExempt(!spectator, spectator ? "spectator-entry" : "battle-seat-entry");
+	connection.send(&msgPacket, sizeof(msgPacket));
+	if (spectator) {
 		machine.spectators.push_back(&connection);
 
 		if (gameInProgress && machine.host) {
@@ -2142,10 +2141,10 @@ void Server::_checkAutoKickCmd(Connection *author, const std::vector<std::string
 			break;
 		}
 		bool authoritativeSeat = role == "P1" || role == "P2";
-		bool exempt = snapshot.clientReportFresh ? snapshot.clientExempt : snapshot.battleSeatExempt || snapshot.activeMatchExempt;
+		const bool exempt = snapshot.exempt();
 		if (snapshot.battleSeatExempt)
 			seatExempt++;
-		if (snapshot.activeMatchExempt)
+		if (snapshot.activeMatchExempt || snapshot.directMatchExempt)
 			matchExempt++;
 		if (role == "spectator")
 			spectators++;
@@ -2158,14 +2157,14 @@ void Server::_checkAutoKickCmd(Connection *author, const std::vector<std::string
 		}
 
 		std::string decision;
-		if (snapshot.clientReportFresh && snapshot.clientExempt)
-			decision = "EXEMPT(client)";
-		else if (!snapshot.clientReportFresh && snapshot.battleSeatExempt && snapshot.activeMatchExempt)
+		if (snapshot.battleSeatExempt && snapshot.activeMatchExempt)
 			decision = "EXEMPT(seat+match)";
-		else if (!snapshot.clientReportFresh && snapshot.battleSeatExempt)
+		else if (snapshot.battleSeatExempt)
 			decision = "EXEMPT(seat)";
-		else if (!snapshot.clientReportFresh && snapshot.activeMatchExempt)
+		else if (snapshot.activeMatchExempt)
 			decision = "EXEMPT(match)";
+		else if (snapshot.directMatchExempt)
+			decision = "EXEMPT(host-list)";
 		else if (!enabled)
 			decision = "TRACKED(disabled)";
 		else if (snapshot.inactiveFor >= timeout)
@@ -2183,7 +2182,7 @@ void Server::_checkAutoKickCmd(Connection *author, const std::vector<std::string
 			"#" + std::to_string(connection->getId()) + " " + safeName(connection->getName()) +
 			" | decision=" + decision +
 			" inactive=" + formatDuration(snapshot.inactiveFor) +
-			" source=" + (snapshot.clientReportFresh ? "client" : "server") +
+			" source=server" +
 			" clientFresh=" + yesNo(snapshot.clientReportFresh) +
 			" clientAge=" + (snapshot.clientReportPresent ? formatDuration(snapshot.clientReportAge) : "n/a") +
 			" clientIdle=" + (snapshot.clientReportPresent ? formatDuration(snapshot.clientReportedIdle) : "n/a") +

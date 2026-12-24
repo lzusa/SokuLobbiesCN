@@ -79,6 +79,7 @@ private:
 	uint8_t _spectatorLookupMachine = 0;
 	std::atomic_bool _init{false};
 	std::atomic_bool _spectatingArcade{false};
+	std::atomic_bool _confirmedBattleSeat{false};
 	std::atomic_bool _spectatingScene{false};
 	std::atomic_llong _lastSpectatingAtMs{0};
 	char _uniqueId[16];
@@ -162,6 +163,7 @@ public:
 	std::vector<std::string> getMessages() const;
 	void updatePlayers(const std::vector<LobbyData::Avatar> &avatars);
 	void setSpectatingScene(bool spectating);
+	void setConfirmedBattleSeat(bool seated) { _confirmedBattleSeat = seated; }
 	static void pumpNetworkEvents();
 private:
 	void _sendHello();

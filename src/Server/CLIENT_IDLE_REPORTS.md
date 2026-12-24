@@ -10,28 +10,30 @@ Older servers' unknown-command replies to this specific query are hidden locally
 an unsupported server receives no periodic reports. Old clients keep the server's
 existing inactivity and machine/match tracking.
 
-Reports are sent every 10 seconds and after activity or an exemption change,
-coalesced to at most once per second. Sending a chat message or user command resets
-the client timer. Waiting and playing clear the timer and exempt the player;
-spectating, opening the spectator list, movement, heartbeats, and private control
-commands do not count as activity. Client game scenes preserve the playing
-exemption even if the opponent disconnects from the lobby.
+The client reports every 10 seconds and coalesces changes to one per second.
+A direct host-list game can send its initial PLAYING status and scene exemption
+immediately. Idle reports and capability queries have a separate rate limit
+and share the connection's overall transport budget.
 
-For 30 seconds after a valid report, its duration and exemption take priority over
-server machine flags. The server extrapolates the duration with its monotonic
-clock. It bounds the duration by the time since lobby entry or the most recent
-`/startautokick`, and honors confirmed activity newer than the latest report.
-Expired reports fall back to the original server rules, retaining any newer
-activity established by the report. A new lobby session clears all report state.
-Reports and capability queries never call `markActive` and never broadcast.
+The server owns the inactivity clock. It resets on lobby entry, accepted chat
+or user commands, confirmed battle seat transitions, match end, and restarting
+automatic kicking. Internal /__ messages, movement, pending or rejected seats,
+and spectating do not count as user activity. A client duration is diagnostic
+only. It cannot undo a recent server event or restart the spectator timer.
 
-`/checkautokick [player]` adds these fields:
+The kick check and /checkautokick use the same exemption rules.
 
-- `source=client|server`: the timer used for the decision.
-- `clientFresh=yes|no`, `clientAge`: whether the latest report is valid and its age.
-- `clientIdle`, `clientExempt`: the last raw client duration and exemption.
-- `serverInactive`: the fallback server timer.
+- A confirmed battle seat protects waiting, selection, loading and play,
+  even when a client report is missing, delayed or contradictory.
+- After peer lobby loss, the remaining player's authorized match keeps its
+  existing lease. PLAYING heartbeats renew it. A scene exemption can bridge
+  inconsistent heartbeats within that lease. Explicit leave clears the match.
+- A host-list game has no machine. It requires both a PLAYING status and an
+  exempt report within 30 seconds, with no arcade membership or match
+  generation. Arcade spectators cannot qualify. Both signals come from the
+  client, so this is a consistency check, not independent proof of gameplay.
+  Use an updated client for host-list play so it publishes scene status.
 
-The existing `inactive`, `remaining`, and `decision` fields use the effective
-source. Client reports are trusted and are intended to reduce false idle kicks,
-not to resist a modified client.
+The diagnostic fields source=server, inactive, remaining and decision reflect
+the server decision. clientFresh, clientAge, clientIdle and clientExempt show
+the last report for comparison. A new lobby session clears report state.

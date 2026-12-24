@@ -105,6 +105,14 @@ static void idleReportingClock()
 	const auto start = IdleTracking::Clock::time_point{} + 1h;
 	IdleTracking::LocalClock local;
 	local.reset(start);
+	local.setExempt(IdleTracking::exemptForScene(false, false, false, true), start + 19min);
+	local.setExempt(IdleTracking::exemptForScene(false, true, true, true), start + 19min + 1s);
+	require(local.idle(start + 20min) == 20min, "pending entry or spectator cleared idle");
+	require(IdleTracking::exemptForScene(false, false, true, true), "confirmed waiting seat lost exemption");
+	require(IdleTracking::exemptForScene(true, true, false, false), "stale spectator flag overrode real game scene");
+	require(!IdleTracking::userActivity("/__fwcap") && !IdleTracking::userActivity("/__blockreset") &&
+		IdleTracking::userActivity("/msg 1 hello") && IdleTracking::userActivity("hello"), "internal activity classification");
+	local.reset(start);
 	require(!local.due(start + 1h), "old server enabled unnegotiated reports");
 	local.supported = true;
 	require(local.due(start), "capability did not trigger first report");

@@ -312,15 +312,16 @@ void Connection::send(const void *packet, size_t size)
 		const auto &message = *static_cast<const Lobbies::PacketMessage *>(packet);
 		const std::string_view text(message.message, strnlen(message.message, sizeof(message.message)));
 		// Internal synchronization must never keep an otherwise idle player alive.
-		if (_init && !IdleTracking::isControl(text) && !SpectatorEndpoint::control(text) && text.substr(0, 8) != "/__block" &&
-			text != LobbyNetwork::Capability && text.substr(0, 11) != LobbyNetwork::Pong &&
-			text != OpponentChat::Capability && text != LobbyNetwork::UdpCapability) {
+		if (_init && IdleTracking::userActivity(text)) {
 			std::lock_guard<std::mutex> lock(_idleMutex);
 			_idleClock.active(IdleTracking::Clock::now());
 		}
 	}
-	if (size && *static_cast<const uint8_t *>(packet) == Lobbies::OPCODE_ARCADE_LEAVE)
+	if (size && *static_cast<const uint8_t *>(packet) == Lobbies::OPCODE_ARCADE_LEAVE) {
+		_confirmedBattleSeat = false;
+		_spectatingArcade = false;
 		_gameInfoPending = false;
+	}
 	if (!size || !_connected) return;
 	bool overflow = false;
 	{
@@ -380,6 +381,13 @@ void Connection::_sendLoop()
 	}
 }
 
+static bool playingScene(SokuLib::Scene scene)
+{
+	return scene == SokuLib::SCENE_SELECTCL || scene == SokuLib::SCENE_SELECTSV ||
+		scene == SokuLib::SCENE_LOADINGCL || scene == SokuLib::SCENE_LOADINGSV ||
+		scene == SokuLib::SCENE_BATTLECL || scene == SokuLib::SCENE_BATTLESV;
+}
+
 void Connection::_publishHeartbeat()
 {
 	bool published = false;
@@ -387,7 +395,9 @@ void Connection::_publishHeartbeat()
 		std::lock_guard<std::mutex> lock(meMutex);
 		if (_init && _me) {
 			std::lock_guard<std::mutex> snapshotLock(_heartbeatMutex);
-			_heartbeat = Lobbies::PacketPosition{0, _me->pos.x, _me->pos.y, _me->dir, _me->battleStatus};
+			// After the peer loses its lobby connection, the game can still be running.
+			const auto status = playingScene(SokuLib::sceneId) ? Lobbies::BATTLE_STATUS_PLAYING : _me->battleStatus;
+			_heartbeat = Lobbies::PacketPosition{0, _me->pos.x, _me->pos.y, _me->dir, status};
 			published = true;
 		}
 	}
@@ -456,22 +466,26 @@ void Connection::_updateIdleReport()
 {
 	if (!_init || !_me) return;
 	const auto now = IdleTracking::Clock::now();
-	const auto playingScene = [](SokuLib::Scene scene) {
-		return scene == SokuLib::SCENE_SELECTCL || scene == SokuLib::SCENE_SELECTSV ||
-			scene == SokuLib::SCENE_LOADINGCL || scene == SokuLib::SCENE_LOADINGSV ||
-			scene == SokuLib::SCENE_BATTLECL || scene == SokuLib::SCENE_BATTLESV;
-	};
 	const bool spectating = _spectatingScene || _spectatingArcade || _me->battleStatus == Lobbies::BATTLE_STATUS_SPECTATING;
-	const bool exempt = !spectating && (_me->battleStatus == Lobbies::BATTLE_STATUS_WAITING ||
-		_me->battleStatus == Lobbies::BATTLE_STATUS_PLAYING || playingScene(SokuLib::sceneId) || playingScene(SokuLib::newSceneId));
+	const bool inGame = playingScene(SokuLib::sceneId) || playingScene(SokuLib::newSceneId);
+	const bool exempt = IdleTracking::exemptForScene(
+		inGame, spectating, _confirmedBattleSeat,
+		_me->battleStatus == Lobbies::BATTLE_STATUS_WAITING || _me->battleStatus == Lobbies::BATTLE_STATUS_PLAYING);
 	std::string command;
+	bool directStart;
 	{
 		std::lock_guard<std::mutex> lock(_idleMutex);
+		directStart = inGame && !_confirmedBattleSeat && !_idleClock.exempt && _idleClock.supported;
 		_idleClock.setExempt(exempt, now);
-		if (!_idleClock.due(now)) return;
+		if (!directStart && !_idleClock.due(now)) return;
 		command = "/__idle " + std::to_string(_idleClock.idle(now).count()) + (exempt ? " 1" : " 0");
 		_idleClock.lastReport = now;
 		_idleClock.dirty = false;
+	}
+	if (directStart) {
+		// Publish the scene immediately instead of waiting for the next position tick.
+		Lobbies::PacketBattleStatusUpdate status{0, Lobbies::BATTLE_STATUS_PLAYING};
+		send(&status, sizeof(status));
 	}
 	Lobbies::PacketMessage report{0, 0, command};
 	send(&report, sizeof(report));
@@ -607,6 +621,7 @@ bool Connection::_handlePacket(const Lobbies::PacketOlleh &packet, size_t &size)
 	_spectatorEndpointSupported = false;
 	_spectatorRequest.clear();
 	_spectatorLookupToken.clear();
+	_confirmedBattleSeat = false;
 	this->_spectatingArcade = false; // Machine membership belongs to the new lobby session.
 	{ std::lock_guard<std::mutex> lock(_idleMutex); _idleClock.reset(IdleTracking::Clock::now()); }
 	Lobbies::PacketMessage idleCapability{0, 0, "/__idlecap"};
@@ -760,6 +775,7 @@ bool Connection::_handlePacket(const Lobbies::PacketGameStart &packet, size_t &s
 		return false;
 	}
 	size -= sizeof(packet);
+	_confirmedBattleSeat = !packet.spectator;
 	this->_spectatingArcade = packet.spectator;
 	if (packet.spectator)
 		this->_lastSpectatingAtMs = steadyClockMilliseconds();
@@ -847,6 +863,7 @@ bool Connection::_handlePacket(const Lobbies::PacketArcadeLeave &packet, size_t 
 	}
 	size -= sizeof(packet);
 	if (this->_me && packet.id == this->_me->id) {
+		_confirmedBattleSeat = false;
 		this->_spectatingArcade = false;
 		_gameInfoPending = false;
 		_spectatorRequest.clear();

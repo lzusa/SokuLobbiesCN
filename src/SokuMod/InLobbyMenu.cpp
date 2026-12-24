@@ -985,7 +985,10 @@ InLobbyMenu::InLobbyMenu(LobbyMenu *menu, SokuLib::MenuConnect *parent, const st
 		if (id >= this->_machines.size())
 			return;
 		const auto previous = _arcadeMembership.machineOf(p.id);
-		if (!_arcadeMembership.enter(p.id, id)) return;
+		const bool entered = _arcadeMembership.enter(p.id, id);
+		if (&p == this->_connection->getMe())
+			this->_connection->setConfirmedBattleSeat(_arcadeMembership.count(id) <= 2);
+		if (!entered) return;
 		if (previous) _refreshMachineOccupancy(*previous);
 		_refreshMachineOccupancy(id);
 		if (this->_machines[id].playerCount == 1 && &p == this->_connection->getMe() &&
@@ -993,11 +996,9 @@ InLobbyMenu::InLobbyMenu(LobbyMenu *menu, SokuLib::MenuConnect *parent, const st
 			this->_startHosting();
 	};
 	this->_connection->onArcadeLeave = [this](const Player &p, uint32_t id){
-		// The spectator-list machine uses a sentinel rather than a regular slot.
-		if (id != UINT32_MAX) {
-			if (id >= this->_machines.size() || !_arcadeMembership.leave(p.id, id)) return;
+		// A rejected request has no membership yet, but still needs local cleanup.
+		if (id < this->_machines.size() && _arcadeMembership.leave(p.id, id))
 			_refreshMachineOccupancy(id);
-		}
 		auto me = this->_connection->getMe();
 		if (me && p.id == me->id) {
 			_hostRegistrations.cancel();

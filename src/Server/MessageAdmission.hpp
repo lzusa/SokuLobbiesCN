@@ -14,7 +14,7 @@
 class MessageAdmission {
 public:
 	using Clock = std::chrono::steady_clock;
-	enum class Kind : size_t { Chat, PrivateMessage, Command, Report, BlockSync, BlockQuery, Count };
+	enum class Kind : size_t { Chat, PrivateMessage, Command, Report, BlockSync, BlockQuery, Idle, Count };
 	static constexpr size_t KIND_COUNT = static_cast<size_t>(Kind::Count);
 	struct Snapshot {
 		std::array<uint64_t, KIND_COUNT> accepted{};
@@ -35,6 +35,7 @@ public:
 			else if (std::isspace(static_cast<unsigned char>(c))) break;
 			else command += c;
 		}
+		if (command == "__idle" || command == "__idlecap") return Kind::Idle;
 		if (command == "msg") return Kind::PrivateMessage;
 		if (command == "report") return Kind::Report;
 		if (command == "__blockreset" || command == "__blockname" ||
@@ -49,6 +50,7 @@ public:
 		case Kind::Chat: return "chat";
 		case Kind::PrivateMessage: return "private";
 		case Kind::Command: return "command";
+		case Kind::Idle: return "idle";
 		case Kind::Report: return "report";
 		case Kind::BlockSync: return "block-sync";
 		case Kind::BlockQuery: return "block-query";
@@ -73,7 +75,7 @@ public:
 			disconnect = !transportBudget;
 			if (transportBudget) { _messages.take(1); _bytes.take(wireBytes); }
 			auto &bucket = kind == Kind::Chat || kind == Kind::PrivateMessage ? _chat :
-				kind == Kind::Report ? _reports : kind == Kind::BlockQuery ? _queries : _commands;
+				kind == Kind::Idle ? _idle : kind == Kind::Report ? _reports : kind == Kind::BlockQuery ? _queries : _commands;
 			allowed = transportBudget && bucket.canTake(1, now);
 			if (allowed) bucket.take(1);
 		}
@@ -107,6 +109,7 @@ private:
 		void take(double cost) { tokens -= cost; }
 	};
 	Bucket _chat{2, 6}; // Shared by public chat and /msg, including escaped spellings.
+	Bucket _idle{2, 6}; // Capability plus coalesced reports, still subject to transport limits.
 	Bucket _commands{2, 6};
 	Bucket _reports{0.1, 2};
 	Bucket _queries{2, 6};

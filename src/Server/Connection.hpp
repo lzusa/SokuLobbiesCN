@@ -46,6 +46,8 @@ public:
 		std::chrono::seconds stateAge{0};
 		bool battleSeatExempt = false;
 		bool activeMatchExempt = false;
+		bool directMatchExempt = false;
+		bool exempt() const { return battleSeatExempt || activeMatchExempt || directMatchExempt; }
 		bool detachedMatchExempt = false;
 		bool detachedContext = false;
 		std::chrono::seconds detachedMatchRemaining{0};
@@ -144,8 +146,10 @@ private:
 	Room _room;
 	mutable std::mutex _activityMutex;
 	std::chrono::steady_clock::time_point _lastActivity = std::chrono::steady_clock::now();
-	std::chrono::steady_clock::time_point _autoKickEpoch = std::chrono::steady_clock::now();
 	IdleTracking::RemoteClock _clientIdle;
+	std::chrono::steady_clock::time_point _lastPlayingReport{};
+	bool _directMatch = false;
+	void _updateDirectMatchLocked(std::chrono::steady_clock::time_point now);
 	std::chrono::steady_clock::time_point _lastAutoKickStateChange = std::chrono::steady_clock::now();
 	bool _battleSeatAutoKickExempt = false;
 	bool _activeMatchAutoKickExempt = false;

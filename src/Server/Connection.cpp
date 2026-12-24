@@ -651,6 +651,8 @@ void Connection::setNotPlaying()
 	std::lock_guard<std::mutex> lock(this->_activityMutex);
 	this->_battleStatus = Lobbies::BATTLE_STATUS_IDLE;
 	this->_machineId.reset();
+	_lastPlayingReport = {};
+	_updateDirectMatchLocked(std::chrono::steady_clock::now());
 }
 
 Lobbies::LobbySettings Connection::getSettings() const
@@ -676,7 +678,21 @@ void Connection::markActive(const std::string &reason)
 
 	this->_lastActivity = std::chrono::steady_clock::now();
 	this->_lastActivityReason = reason;
-	if (reason == "autokick-started") _autoKickEpoch = _lastActivity;
+}
+
+// Host-list games have no arcade seat. Require both a recent PLAYING
+// heartbeat and a fresh scene exemption. Neither signal alone is sufficient.
+void Connection::_updateDirectMatchLocked(std::chrono::steady_clock::time_point now)
+{
+	const bool playing = !_machineId && !_autoKickMatchGeneration &&
+		_lastPlayingReport != std::chrono::steady_clock::time_point{} &&
+		now - _lastPlayingReport < IdleTracking::REPORT_LIFETIME &&
+		_clientIdle.fresh(now) && _clientIdle.exempt;
+	if (playing || _directMatch) {
+		_lastActivity = now;
+		_lastActivityReason = playing ? "host-list-playing" : "host-list-ended";
+	}
+	_directMatch = playing;
 }
 
 void Connection::reportClientIdle(uint64_t seconds, bool exempt)
@@ -685,14 +701,13 @@ void Connection::reportClientIdle(uint64_t seconds, bool exempt)
 	std::lock_guard<std::mutex> lock(_activityMutex);
 	const auto now = IdleTracking::Clock::now();
 	_clientIdle.accept(seconds, exempt, now);
-	// Preserve the latest known activity for the legacy fallback. Reports do
-	// not themselves count as activity; only their idle duration establishes it.
-	const auto age = (std::min)(std::chrono::seconds(seconds),
-		std::chrono::duration_cast<std::chrono::seconds>(now - _autoKickEpoch));
-	const auto activity = now - age;
-	if (activity > _lastActivity) {
-		_lastActivity = activity;
-		_lastActivityReason = "client-idle-activity";
+	_updateDirectMatchLocked(now);
+	// Only a previously authorized, still leased match may use the scene
+	// report to bridge an incorrect non-playing heartbeat after peer loss.
+	if (exempt && _detachedMatchAutoKickExempt && _autoKickMatchGeneration &&
+		now < _detachedMatchAutoKickExpiresAt) {
+		_activeMatchAutoKickExempt = true;
+		_nonPlayingSince = {};
 	}
 }
 
@@ -700,8 +715,9 @@ void Connection::_resetLobbyActivity()
 {
 	std::lock_guard<std::mutex> lock(_activityMutex);
 	_lastActivity = _lastAutoKickStateChange = std::chrono::steady_clock::now();
-	_autoKickEpoch = _lastActivity;
 	_clientIdle.reset();
+	_lastPlayingReport = {};
+	_directMatch = false;
 	_battleSeatAutoKickExempt = _activeMatchAutoKickExempt = _detachedMatchAutoKickExempt = false;
 	_autoKickMatchGeneration = 0;
 	_detachedMatchAutoKickExpiresAt = _nonPlayingSince = {};
@@ -775,6 +791,8 @@ void Connection::updateAutoKickBattleStatus(Lobbies::BattleStatus status, uint64
 	const auto now = std::chrono::steady_clock::now();
 	const auto previousStatus = _reportedBattleStatus;
 	_reportedBattleStatus = status;
+	_lastPlayingReport = status == Lobbies::BATTLE_STATUS_PLAYING ? now : IdleTracking::Clock::time_point{};
+	_updateDirectMatchLocked(now);
 	if (status == Lobbies::BATTLE_STATUS_PLAYING) {
 		// A server-authorized match remains identifiable after its machine is
 		// removed. Never authorize an unrelated player solely from PLAYING.
@@ -831,17 +849,13 @@ Connection::AutoKickSnapshot Connection::getAutoKickSnapshot() const
 	result.clientReportPresent = _clientIdle.present;
 	result.clientReportFresh = _clientIdle.fresh(now);
 	result.clientExempt = _clientIdle.exempt;
+	result.directMatchExempt = _directMatch && result.clientReportFresh &&
+		now - _lastPlayingReport < IdleTracking::REPORT_LIFETIME;
 	result.clientReportedIdle = _clientIdle.reported;
 	if (_clientIdle.present)
 		result.clientReportAge = std::chrono::duration_cast<std::chrono::seconds>(now - _clientIdle.received);
-	if (result.clientReportFresh) {
-		result.inactiveFor = _clientIdle.idle(now, _autoKickEpoch);
-		// A chat message or machine transition may arrive after the latest
-		// report. Do not let that older report erase newer confirmed activity.
-		if (_lastActivity > _clientIdle.received)
-			result.inactiveFor = (std::min)(result.inactiveFor,
-				std::chrono::duration_cast<std::chrono::seconds>(now - _lastActivity));
-	}
+	// Only accepted user input and server-confirmed transitions set activity.
+	// A delayed duration must neither erase a newer event nor reset spectator time.
 	result.stateAge = std::chrono::duration_cast<std::chrono::seconds>(now - _lastAutoKickStateChange);
 	result.battleSeatExempt = _battleSeatAutoKickExempt;
 	result.detachedContext = _detachedMatchAutoKickExempt && _autoKickMatchGeneration != 0;
@@ -863,9 +877,7 @@ Connection::AutoKickSnapshot Connection::getAutoKickSnapshot() const
 bool Connection::shouldAutoKick(std::chrono::steady_clock::duration timeout) const
 {
 	const auto snapshot = getAutoKickSnapshot();
-	if (snapshot.clientReportFresh)
-		return !snapshot.clientExempt && snapshot.inactiveFor >= timeout;
-	return !snapshot.battleSeatExempt && !snapshot.activeMatchExempt && snapshot.inactiveFor >= timeout;
+	return !snapshot.exempt() && snapshot.inactiveFor >= timeout;
 }
 
 bool Connection::_allowControl(const Lobbies::Packet &packet, size_t available)

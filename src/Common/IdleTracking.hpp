@@ -12,6 +12,17 @@ constexpr auto REPORT_INTERVAL = std::chrono::seconds(10);
 constexpr auto REPORT_LIFETIME = std::chrono::seconds(30);
 constexpr uint64_t MAX_IDLE_SECONDS = 365ULL * 24 * 60 * 60;
 
+// The entire /__ namespace is reserved for background synchronization.
+inline bool userActivity(std::string_view text)
+{
+	return !text.empty() && text.substr(0, 3) != "/__";
+}
+
+inline bool exemptForScene(bool playingScene, bool spectating, bool confirmedSeat, bool waitingOrPlaying)
+{
+	return playingScene || (!spectating && confirmedSeat && waitingOrPlaying);
+}
+
 inline bool isControl(std::string_view message)
 {
 	return message == "/__idlecap" || message == "/__idle" || message.substr(0, 8) == "/__idle ";
