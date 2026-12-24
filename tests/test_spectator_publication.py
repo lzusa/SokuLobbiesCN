@@ -1,5 +1,6 @@
 import json
 import socket
+import sqlite3
 import sys
 import tempfile
 import time
@@ -54,6 +55,29 @@ class PublicationTests(unittest.TestCase):
         other = PublicationStore(self.path)
         self.addCleanup(other.db.close)
         self.assertFalse(other.claim("flow", dict(state="submitting")))
+
+    def test_registration_lifetime_and_repeat_metadata(self):
+        old, new = ("192.0.2.1", 1), ("192.0.2.2", 2)
+        with patch.object(time, "time", return_value=100):
+            self.store.save_host(*old, {"message": "first"})
+        with patch.object(time, "time", return_value=101):
+            self.store.save_host(*new, {"message": "second"})
+        with patch.object(time, "time", return_value=99):
+            self.assertEqual({}, self.store.find_host([old, new]))
+        with patch.object(time, "time", return_value=7300):
+            self.assertEqual("second", self.store.find_host([old, new])["message"])
+        with patch.object(time, "time", return_value=7301):
+            self.assertEqual({}, self.store.find_host([old, new]))
+        self.store.native_id("flow")
+        self.store.remember_flow("flow", {"ranked": True})
+        with patch.object(self.store, "put") as put:
+            self.store.remember_flow("flow", {"ranked": True})
+            put.assert_not_called()
+
+        other = PublicationStore()
+        other.close()
+        with self.assertRaises(sqlite3.ProgrammingError):
+            other.get("flow", "closed")
 
     def test_wait_for_country_metadata_before_first_submission(self):
         hub = self.hub()

@@ -3,9 +3,12 @@ import struct
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from types import SimpleNamespace
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/Server"))
+import spectator_archive
 from spectator_archive import Archive, parse_match, profile
 
 
@@ -69,6 +72,34 @@ class Tests(unittest.TestCase):
             scan(a.db, config)
             self.assertEqual(2, a.db.execute('SELECT count(*) FROM deck_alerts').fetchone()[0])
             a.db.close()
+
+    def test_polling_retries_failed_read_before_acknowledging_events(self):
+        class StopPolling(Exception):
+            pass
+
+        archive = Archive(":memory:")
+        with closing(archive.db):
+            connection = MagicMock()
+            connection.__enter__.return_value = connection
+            connection.recv.side_effect = [OSError("IPC not ready"), payload(), b"\0" + struct.pack("<QQH", 100, 0, 0)]
+            argv = ["archive", "--ipc", "test.sock", "--state-file", "ledger.db", "--database", ":memory:"]
+            sockets = SimpleNamespace(AF_UNIX=1, SOCK_SEQPACKET=5, socket=MagicMock(return_value=connection))
+            with patch.object(sys, "argv", argv), patch.object(spectator_archive.os, "umask"), \
+                    patch.object(spectator_archive, "Archive", return_value=archive), \
+                    patch.object(spectator_archive, "socket", sockets), \
+                    patch.object(spectator_archive, "load_flows", return_value={}) as lookup, \
+                    patch.object(spectator_archive.time, "sleep", side_effect=[None, None, StopPolling]):
+                with self.assertLogs(level="INFO") as log, self.assertRaises(StopPolling):
+                    spectator_archive.main()
+            self.assertEqual([(0, 0), (0, 0), (100, 1)],
+                             [struct.unpack("<QQ", args[0][1:]) for args, _ in connection.sendall.call_args_list])
+            self.assertTrue(all(args[0].startswith(b"\x04") for args, _ in connection.sendall.call_args_list))
+            self.assertEqual(3, sockets.socket.call_count)
+            sockets.socket.assert_called_with(sockets.AF_UNIX, sockets.SOCK_SEQPACKET)
+            self.assertEqual((100, 1), archive.cursor())
+            lookup.assert_called_once_with("ledger.db")
+            self.assertIn("events NOT acknowledged", "\n".join(log.output))
+            self.assertIn("Archived 1 event(s)", "\n".join(log.output))
 
 
 if __name__ == '__main__':
