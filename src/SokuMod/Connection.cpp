@@ -108,6 +108,7 @@ void Connection::_netLoop()
 	} udp;
 	std::string udpToken;
 	uint64_t udpSession = 0;
+	ClientLobbyWatchdog watchdog;
 	while (_connected) {
 		if (!_hasConnected) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); continue; }
 		const auto fd = _socket.getSockFd();
@@ -117,7 +118,7 @@ void Connection::_netLoop()
 		const auto ready = select(static_cast<int>(fd + 1), &reads, nullptr, nullptr, &timeout);
 		if (!_connected) break;
 		if (!ready) continue;
-		if (ready < 0) { _failTransport(getLastSocketError()); break; }
+		if (ready < 0) { _failTransport(getLastSocketError(), true); break; }
 		if (udp.fd != INVALID_SOCKET && FD_ISSET(udp.fd, &reads)) {
 			char bytes[128];
 			const auto count=::recv(udp.fd,bytes,sizeof(bytes),0);
@@ -128,13 +129,29 @@ void Connection::_netLoop()
 				::send(udp.fd,bytes,count,0);
 			}
 		}
-		if (!FD_ISSET(fd,&reads)) continue;
+		const auto now = ClientLobbyWatchdog::Clock::now();
+		if (!FD_ISSET(fd,&reads)) {
+			if (!_init) watchdog.received(now);
+			else {
+				const auto action = watchdog.poll(now);
+				if (action == ClientLobbyWatchdog::Action::Timeout) {
+					_failTransport("Lobby stopped responding", true);
+					break;
+				}
+				if (action == ClientLobbyWatchdog::Action::Ping) {
+					Lobbies::PacketPing ping;
+					send(&ping, sizeof(ping));
+				}
+			}
+			continue;
+		}
 		const auto received = ::recv(fd, buffer.data() + buffered, static_cast<int>(buffer.size() - buffered), 0);
 		if (received < 0) {
 			if (WSAGetLastError() == WSAEWOULDBLOCK) continue;
-			_failTransport(getLastSocketError()); break;
+			_failTransport(getLastSocketError(), true); break;
 		}
-		if (!received) { _failTransport("Connection closed"); break; }
+		if (!received) { _failTransport("Connection closed", true); break; }
+		watchdog.received(now);
 		buffered += received;
 		size_t consumed = 0;
 		while (consumed < buffered && _connected) {
@@ -260,15 +277,35 @@ void Connection::error(const std::string &msg)
 	_inbox.clear();
 }
 
-void Connection::_failTransport(const std::string &reason)
+std::shared_ptr<Connection> Connection::freshTransport() const
 {
-	{ std::lock_guard<std::mutex> lock(_errorMutex); if (_transportError.empty()) _transportError = reason; }
+	// Never replay chat, machine actions, challenges or sequence state from the old socket.
+	auto next = std::make_shared<Connection>(_host, _port, _initParams);
+	next->_pwd = _pwd;
+	return next;
+}
+
+void Connection::joinTimedOut()
+{
+	if (!_init && _connected) _failTransport("Failed to join lobby: Connection timed out.", true);
+}
+
+void Connection::_failTransport(const std::string &reason, bool retryable)
+{
+	{
+		std::lock_guard<std::mutex> lock(_errorMutex);
+		if (_transportError.empty() || (!retryable && _retryableFailure)) {
+			_transportError = reason;
+			_retryableFailure = retryable;
+		}
+	}
 	_stopTransport();
 }
 
 void Connection::_stopTransport()
 {
 	stopClientWaiter(_connected, _sendMutex, _sendReady);
+	if (_hasConnected) ::shutdown(_socket.getSockFd(), 2); // Stop both directions, even if the list still owns this socket.
 	_inbox.wake();
 }
 
@@ -290,7 +327,12 @@ void Connection::startThread()
 
 void Connection::_connectLoop()
 {
-	_socket.connectWithTimeout(_host, _port, std::chrono::seconds(6), _connected);
+	try {
+		_socket.connectWithTimeout(_host, _port, std::chrono::seconds(6), _connected);
+	} catch (const std::exception &e) {
+		_failTransport(e.what(), true);
+		return;
+	}
 	{ std::lock_guard<std::mutex> lock(_sendMutex); if (_connected) _hasConnected = true; }
 	_sendReady.notify_all();
 }
@@ -366,13 +408,13 @@ void Connection::_sendLoop()
 			fd_set writes; FD_ZERO(&writes); FD_SET(fd, &writes); timeval timeout{0, 50000};
 			const auto ready = select(static_cast<int>(fd + 1), nullptr, &writes, nullptr, &timeout);
 			if (!_connected) break;
-			if (ready < 0) { _failTransport(getLastSocketError()); break; }
+			if (ready < 0) { _failTransport(getLastSocketError(), true); break; }
 			if (ready) {
 				const auto sent = ::send(fd, frame->data() + offset, static_cast<int>(frame->size() - offset), 0);
 				if (sent > 0) { offset += sent; progress = std::chrono::steady_clock::now(); }
-				else if (!sent || WSAGetLastError() != WSAEWOULDBLOCK) { _failTransport(getLastSocketError()); break; }
+				else if (!sent || WSAGetLastError() != WSAEWOULDBLOCK) { _failTransport(getLastSocketError(), true); break; }
 			}
-			if (std::chrono::steady_clock::now() - progress >= std::chrono::seconds(60)) { _failTransport("Lobby send stalled"); break; }
+			if (std::chrono::steady_clock::now() - progress >= std::chrono::seconds(60)) { _failTransport("Lobby send stalled", true); break; }
 		}
 		if (offset == frame->size()) {
 			std::lock_guard<std::mutex> lock(_sendMutex);
@@ -428,7 +470,7 @@ void Connection::_queueHeartbeat()
 
 void Connection::_pumpEvents(std::chrono::steady_clock::time_point deadline)
 {
-	if (_helloRequested.exchange(false) && _connected) {
+	if (_hasConnected && _connected && _helloRequested.exchange(false)) {
 		_disconnectNotified = false; _receivedKick = false;
 		try { _sendHello(); } catch (const std::exception &e) { error(e.what()); }
 	}
@@ -967,8 +1009,10 @@ bool Connection::_handlePacket(const Lobbies::PacketBattleStatusUpdate &packet, 
 
 void Connection::connect()
 {
-	if (this->_init || !_connected || _helloPending.exchange(true))
+	if (this->_init || _helloPending.exchange(true))
 		return;
+	// A pooled list connection may have finished a previous lobby session.
+	_disconnectNotified = false;
 	_helloRequested = true;
 }
 

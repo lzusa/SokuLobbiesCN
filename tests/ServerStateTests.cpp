@@ -359,6 +359,45 @@ static void directPlayProtection()
 	require(f.a->shouldAutoKick(20min), "spectator was treated as direct player");
 }
 
+static void rejoinDuringPlay()
+{
+	SocketPair replacement;
+	LobbyFixture f;
+	ServerTestAccess::configure(f.server, "20");
+	ServerTestAccess::match(f.server, *f.a, *f.b);
+	f.p1.peer.disconnect(); // Only the lobby socket drops. The game itself is peer-to-peer.
+	waitUntil([&] { return !f.a->isConnected(); });
+	auto resumed = std::make_shared<Connection>(replacement.accepted, nullptr);
+	ServerTestAccess::attach(f.server, resumed, "TestHost");
+	auto send = [&](const auto &packet) {
+		size_t sent = 0;
+		require(replacement.peer.send(&packet, sizeof(packet), sent) == sf::Socket::Done &&
+			sent == sizeof(packet), "resume packet failed");
+	};
+	send(Lobbies::PacketBattleStatusUpdate{0, Lobbies::BATTLE_STATUS_PLAYING});
+	send(Lobbies::PacketMessage{0, 0, "/__idlecap"});
+	send(Lobbies::PacketMessage{0, 0, "/__idle 0 1"});
+	send(Lobbies::PacketPosition{0, 40, 50, 0, Lobbies::BATTLE_STATUS_PLAYING});
+	waitUntil([&] { return resumed->getNetworkSnapshot().stateApplied >= 4; });
+	require(resumed->getBattleStatus() == Lobbies::BATTLE_STATUS_PLAYING && !resumed->getActiveMachine() &&
+		resumed->getAutoKickSnapshot().directMatchExempt, "fresh connection did not recover playing presence");
+	require(f.b->getAutoKickSnapshot().detachedMatchExempt, "surviving peer lost its protection");
+	for (auto player : {resumed, f.b}) ServerConnectionTestAccess::age(*player, 30min);
+	ServerTestAccess::check(f.server);
+	require(!resumed->isClosing() && !f.b->isClosing(), "reconnected players kicked mid-match");
+	send(Lobbies::PacketBattleStatusUpdate{0, Lobbies::BATTLE_STATUS_IDLE});
+	send(Lobbies::PacketArcadeLeave{0});
+	send(Lobbies::PacketMessage{0, 0, "/__idle 0 0"});
+	waitUntil([&] { return resumed->getNetworkSnapshot().stateApplied >= 7; });
+	require(!resumed->getAutoKickSnapshot().exempt() && !resumed->shouldAutoKick(20min), "return did not restart idle time");
+	send(Lobbies::PacketBattleStatusUpdate{0, Lobbies::BATTLE_STATUS_SPECTATING});
+	send(Lobbies::PacketPosition{0, 40, 50, 0, Lobbies::BATTLE_STATUS_SPECTATING});
+	waitUntil([&] { return resumed->getNetworkSnapshot().stateApplied >= 9; });
+	ServerConnectionTestAccess::age(*resumed, 30min);
+	require(resumed->getBattleStatus() == Lobbies::BATTLE_STATUS_SPECTATING && resumed->shouldAutoKick(20min),
+		"spectator inherited playing exemption");
+}
+
 static void detachedRecovery()
 {
 	SocketPair pair;
@@ -1469,6 +1508,7 @@ int main(int argc, char **argv)
 		{"server idle clock, internal messages and report isolation", authoritativeIdle},
 		{"failed entry, waiting seat and match protection", seatAndMatchProtection},
 		{"direct play protection and spectator exclusion", directPlayProtection},
+		{"lobby socket replacement during play and return", rejoinDuringPlay},
 		{"detached recovery and renewal", detachedRecovery}, {"lease expiry", leaseExpiry},
 		{"host disconnect and explicit detached leave", hostDisconnectAndLeave}, {"explicit room close", explicitRoomClose},
 		{"spectator counting and waiting exemption", spectatorAndWaiting}, {"interval validation and stop", intervalAndStop},

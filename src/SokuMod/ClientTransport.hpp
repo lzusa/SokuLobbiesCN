@@ -3,6 +3,7 @@
 
 #include <Packet.hpp>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -14,6 +15,61 @@
 #include <cstdio>
 #include <memory>
 
+
+// Game thread only. A short-lived success must not restart a reconnect storm.
+struct ClientReconnect {
+	using Clock = std::chrono::steady_clock;
+	static constexpr unsigned delays[] = {1, 2, 4, 8, 12, 15};
+	static constexpr unsigned limit = sizeof(delays) / sizeof(delays[0]);
+	unsigned attempts = 0;
+	bool waiting = false, joined = false;
+	Clock::time_point next{}, since{};
+
+	void connected(Clock::time_point now) {
+		waiting = false;
+		joined = true;
+		since = now;
+	}
+	bool schedule(Clock::time_point now, bool transportFailure, bool kicked) {
+		if (!transportFailure || kicked || waiting) return false;
+		if (joined && now - since >= std::chrono::seconds(30)) attempts = 0;
+		joined = false;
+		if (attempts >= limit) return false;
+		next = now + std::chrono::seconds(delays[attempts++]);
+		waiting = true;
+		return true;
+	}
+	enum class Scene { Lobby, Player, Watch, Other };
+	static Lobbies::BattleStatus status(Scene scene) {
+		if (scene == Scene::Player) return Lobbies::BATTLE_STATUS_PLAYING;
+		if (scene == Scene::Watch) return Lobbies::BATTLE_STATUS_SPECTATING;
+		return Lobbies::BATTLE_STATUS_IDLE;
+	}
+	bool begin(Clock::time_point now, Scene scene) {
+		if (!waiting || scene == Scene::Other || now < next) return false;
+		waiting = false;
+		return true;
+	}
+};
+
+// TCP only. UDP quality samples cannot establish that the lobby stream is alive.
+struct ClientLobbyWatchdog {
+	using Clock = std::chrono::steady_clock;
+	enum class Action { None, Ping, Timeout };
+	Clock::time_point next{};
+	unsigned probes = 0;
+	void received(Clock::time_point now) {
+		probes = 0;
+		next = now + std::chrono::seconds(10);
+	}
+	Action poll(Clock::time_point now) {
+		if (now < next) return Action::None;
+		if (probes >= 5) return Action::Timeout;
+		++probes;
+		next = now + std::chrono::seconds(5);
+		return Action::Ping;
+	}
+};
 
 // Publish cancellation under the same lock used by the waiter, so a notify
 // cannot fall between checking the flag and entering wait().

@@ -553,11 +553,27 @@ bool checkIp(const std::string &ip)
 	return true;
 }
 
+static ClientReconnect::Scene reconnectScene()
+{
+	using Scene = ClientReconnect::Scene;
+	switch (SokuLib::sceneId) {
+	case SokuLib::SCENE_SELECTCL: case SokuLib::SCENE_SELECTSV:
+	case SokuLib::SCENE_LOADINGCL: case SokuLib::SCENE_LOADINGSV:
+	case SokuLib::SCENE_BATTLECL: case SokuLib::SCENE_BATTLESV:
+		return Scene::Player;
+	case SokuLib::SCENE_LOADINGWATCH: case SokuLib::SCENE_BATTLEWATCH:
+		return Scene::Watch;
+	case SokuLib::SCENE_TITLE:
+		return SokuLib::newSceneId == SokuLib::SCENE_TITLE ? Scene::Lobby : Scene::Other;
+	default: return Scene::Other;
+	}
+}
+
 void InLobbyMenu::_openMessageBox(int sound, const std::string &text, const std::string &title, UINT type)
 {
 	auto wideText = messageBoxText(text);
 	auto wideTitle = messageBoxText(title);
-	if (SokuLib::sceneId == SokuLib::SCENE_BATTLECL || SokuLib::sceneId == SokuLib::SCENE_BATTLESV) {
+	if (reconnectScene() != ClientReconnect::Scene::Lobby) {
 		std::lock_guard<std::mutex> messageBoxMutexGuard(this->_messageBoxQueueMutex);
 		this->_messageBoxQueue.push(MessageBoxArgs{sound, std::move(wideText), std::move(wideTitle), type});
 	}
@@ -702,8 +718,13 @@ InLobbyMenu::InLobbyMenu(LobbyMenu *menu, SokuLib::MenuConnect *parent, const st
 	this->onArcadeLeave = this->_connection->onArcadeLeave;
 	this->_callbacksInstalled = true;
 	this->_connection->onDisconnect = [this]{
-		this->_disconnected = true;
 		_hostRegistrations.cancel();
+		_shortcuts.visible = _editingText = _emotePickerOpen = _quickMessageMenuOpen = false;
+		if (_reconnect.waiting) {
+			_sessionCleanupPending = true;
+			return;
+		}
+		this->_disconnected = true;
 	};
 	this->_connection->onPlayerJoin = [this](const Player &r){
 		{
@@ -731,6 +752,22 @@ InLobbyMenu::InLobbyMenu(LobbyMenu *menu, SokuLib::MenuConnect *parent, const st
 		this->_queuePlayerRemoval(r.id);
 	};
 	this->_connection->onConnect = [this](const Lobbies::PacketOlleh &r){
+		const bool rejoined = _reconnect.attempts != 0;
+		_reconnect.connected(ClientReconnect::Clock::now());
+		const auto scene = reconnectScene();
+		const auto status = ClientReconnect::status(scene);
+		const bool resumeGame = rejoined && status != Lobbies::BATTLE_STATUS_IDLE;
+		if (resumeGame) {
+			// Restore presence only. Do not claim a seat, publish host info,
+			// or invoke any native game-connection callbacks.
+			_resumeNeedsLobbyReset = true;
+			auto me = _connection->getMe();
+			me->battleStatus = status;
+			_connection->setSpectatingScene(status == Lobbies::BATTLE_STATUS_SPECTATING);
+			Lobbies::PacketBattleStatusUpdate update{0, status};
+			_connection->send(&update, sizeof(update));
+			_updateNetworkSignal();
+		}
 		auto &bg = lobbyData->backgrounds[r.bg];
 		auto &arcades = lobbyData->arcadesFor(r.bg);
 		int id = 0;
@@ -767,20 +804,29 @@ InLobbyMenu::InLobbyMenu(LobbyMenu *menu, SokuLib::MenuConnect *parent, const st
 		this->_connection->getMe()->pos.x = bg.startX;
 		this->_connection->getMe()->pos.y = bg.platforms[bg.startPlatform].pos.y;
 
+		const auto previousRoom = _roomName;
 		this->_roomName = std::string(r.name, strnlen(r.name, sizeof(r.name)));
         _rooftopFireworksTimeline.setRoom(_roomName+"#"+std::to_string(r.bg));
         _rooftopFireworksAudio.stop(); _fireworksState={}; _fireworksActive=false;
 		this->_lobbyIdentity = std::string(servHost) + ":" + std::to_string(servPort) + "/" + this->_roomName;
 		{
 			std::lock_guard<std::mutex> lock(this->_recentOpponentMutex);
-			this->_chatOpponent.reset();
+			if (!resumeGame || status != Lobbies::BATTLE_STATUS_PLAYING || previousRoom != _roomName ||
+				(_chatOpponent && _chatOpponent->id == r.id))
+				_chatOpponent.reset();
 		}
-		this->_restoreRecentOpponent();
-		this->_restoreRecentPlayerSelections();
+		if (!rejoined) {
+			this->_restoreRecentOpponent();
+			this->_restoreRecentPlayerSelections();
+		}
 		this->_queuePlayerName(r.id, std::string(r.realName, strnlen(r.realName, sizeof(r.realName))));
 		this->_probeBlocklistServer();
 		this->_music = "data/bgm/" + std::string(r.music, strnlen(r.music, sizeof(r.music))) + ".ogg";
-		SokuLib::playBGM(this->_music.c_str());
+		if (scene == ClientReconnect::Scene::Lobby) SokuLib::playBGM(this->_music.c_str());
+		if (rejoined) {
+			this->_addMessageToList(0x80FFB0, 0, chineseLanguage ? "已重新连接大厅。" : "Reconnected to the lobby.");
+			return;
+		}
 		if (!hasIpv6Map())
 			this->_addMessageToList(0xFFFF00, 0, chineseLanguage ? "未加载 IPv6MapSokuMod，因此无法使用 IPv6。" : "IPv6MapSokuMod isn't loaded, so IPv6 will not be supported.");
 		else if (isIpv6Available()) {
@@ -792,7 +838,8 @@ InLobbyMenu::InLobbyMenu(LobbyMenu *menu, SokuLib::MenuConnect *parent, const st
 			this->_addMessageToList(0xFFFF00, 0, chineseLanguage ? "当前环境不支持 IPv6。" : "IPv6 not supported.");
 	};
 	this->_connection->onError = [this](const std::string &msg){
-		this->_wasConnected = true;
+		if (!_disconnected && _reconnect.schedule(ClientReconnect::Clock::now(),
+			_connection->retryableFailure(), _connection->receivedKick())) return;
 		this->_openMessageBox(38, localizeLobbyMessage(msg), chineseLanguage ? "内部错误" : "Internal Error", MB_ICONERROR);
 	};
 	this->_connection->onImpMsg = [this](const std::string &msg){
@@ -1009,7 +1056,7 @@ InLobbyMenu::InLobbyMenu(LobbyMenu *menu, SokuLib::MenuConnect *parent, const st
 			this->_connection->send(&packet, sizeof(packet));
 		}
 	};
-	this->_connectThread = std::thread(&InLobbyMenu::_runWorker, this, &InLobbyMenu::_connectLoop, "join retry");
+	_requestJoin();
 	{
 		std::lock_guard<std::mutex> pointerLock(ptrMutex);
 		activeMenu = this;
@@ -1020,22 +1067,133 @@ InLobbyMenu::InLobbyMenu(LobbyMenu *menu, SokuLib::MenuConnect *parent, const st
 	rollback.dismiss();
 }
 
-void InLobbyMenu::_connectLoop()
+void InLobbyMenu::_requestJoin()
 {
-		for (int i = 0; i < lobbyJoinTries; i++) {
-			if (this->_disconnected)
-				return;
-			if (!this->_connection->isConnected())
-				return;
-			if (this->_connection->isInit())
-				return;
-			this->_connection->connect();
-			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(lobbyJoinInterval);
-			while (!_disconnected && std::chrono::steady_clock::now() < deadline)
-				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	_joinDeadline = ClientReconnect::Clock::now() + std::chrono::seconds(
+		(std::min)(uint64_t{300}, static_cast<uint64_t>(lobbyJoinInterval) * lobbyJoinTries));
+	_connection->connect();
+}
+
+void InLobbyMenu::_resetLobbySession(bool inLobby)
+{
+	// The gameplay connection is independent. Only touch the native connect
+	// menu after the player has returned from select/battle/watch.
+	++_spectatorRouteTicket;
+	_spectatorRouteRequest.reset();
+	_spectatorConnectPending = false;
+	if (_hostlist) {
+		_hostlist->requestStop();
+		_retiredHostlists.emplace_back(std::move(_hostlist));
+	}
+	_hostlistExitRequested = false;
+	if (inLobby) _resetNativeLobby();
+	else _resumeNeedsLobbyReset = true;
+	_currentMachine = nullptr;
+	_currentElevator = nullptr;
+	_machines.clear();
+	_elevators.clear();
+	_arcadeMembership = {};
+	_elevatorCtr = _translateAnimation = 0;
+	_elevatorOut = _freeCamera = _changeCardHeld = false;
+	_insideElevator.clear();
+	_playersInsideElevator.clear();
+	_playersById.clear();
+	_playersCopy.clear();
+	_extraPlayerData.clear();
+	_relativeRatingCards.clear();
+	_relativeRatingTarget = _relativeRatingCandidate = UINT32_MAX;
+	_relativeRatingF8Override = _relativeRatingPositionInitialized = false;
+	_pendingRatingQueries.clear();
+	_privateMessageCompletions.clear();
+	_serverBlocklistSupported = false;
+	_networkRequested = false;
+	_nextNetworkReport = {};
+	_rooftopFireworksAudio.stop();
+	_rooftopFireworksTimeline.reset();
+	_clearTextBubbles();
+	{
+		std::lock_guard<std::mutex> lock(_pendingTextureWorkMutex);
+		_pendingPlayerNames.clear();
+		_pendingPlayerNameOrder = {};
+		_pendingPlayerRemovals.clear();
+	}
+	{
+		std::lock_guard<std::mutex> lock(_playerEmoteBubblesMutex);
+		_playerEmoteBubbles.clear();
+	}
+	{
+		std::lock_guard<std::mutex> lock(_networkMutex);
+		_networkStatuses.clear();
+	}
+	{
+		std::lock_guard<std::mutex> lock(_recentOpponentMutex);
+		if (inLobby) {
+			_chatOpponent.reset();
+			if (_recentOpponent) _recentOpponent->playerId = 0;
 		}
-		if (!_disconnected && !_connection->isInit() && _connection->isConnected())
-			_connection->error("Failed to join lobby: Connection timed out.");
+	}
+	if (inLobby) _saveRecentOpponent(true);
+}
+
+void InLobbyMenu::_resetNativeLobby()
+{
+	if (_parent->choice == SokuLib::MenuConnect::CHOICE_HOST) {
+		const auto saved = SokuLib::inputMgrs.input;
+		SokuLib::inputMgrs.input = {};
+		SokuLib::inputMgrs.input.b = 1;
+		reinterpret_cast<void (__thiscall *)(SokuLib::MenuConnect *)>(0x449160)(_parent);
+		SokuLib::inputMgrs.input = saved;
+	}
+	_parent->choice = 0;
+	_parent->subchoice = 0;
+	if (messageBox) messageBox->active = false;
+	_resumeNeedsLobbyReset = false;
+}
+
+bool InLobbyMenu::_processJoining()
+{
+	const auto scene = reconnectScene();
+	if (scene == ClientReconnect::Scene::Other) return true;
+	const bool inLobby = scene == ClientReconnect::Scene::Lobby;
+	if (_sessionCleanupPending) {
+		_sessionCleanupPending = false;
+		_resetLobbySession(inLobby);
+	}
+	if (inLobby) routePendingHotkeys();
+	if (inLobby && (_lobbyExitRequested || SokuLib::inputMgrs.input.b == 1)) {
+		_disconnected = true;
+		return false;
+	}
+	const auto now = ClientReconnect::Clock::now();
+	if (inLobby && _displayedAttempt != _reconnect.attempts) {
+		_displayedAttempt = _reconnect.attempts;
+		const auto label = (chineseLanguage ? L"正在重连 " : L"Reconnecting ") +
+			std::to_wstring(_displayedAttempt) + L"/" + std::to_wstring(ClientReconnect::limit) +
+			(chineseLanguage ? L"   B 取消" : L"   B Cancel");
+		int texture = 0;
+		SokuLib::Vector2i size;
+		if (createTextTexture(texture, label.c_str(), lobbyData->getFont(16), {240, 32}, &size)) {
+			_loadingText.texture.setHandle(texture, {240, 32});
+			_loadingText.setSize({static_cast<unsigned>(size.x), static_cast<unsigned>(size.y)});
+			_loadingText.rect.width = size.x;
+			_loadingText.rect.height = size.y;
+		}
+	}
+	if (_reconnect.begin(now, scene)) {
+		auto next = _connection->freshTransport();
+		// Return the old callbacks to the list before installing ours on the
+		// new stream. No worker retains callbacks into a destroyed menu.
+		_unhook();
+		_connection = std::move(next);
+		_swapCallbacks();
+		_callbacksInstalled = true;
+		_connection->startThread();
+		_requestJoin();
+	} else if (!_reconnect.waiting && now >= _joinDeadline) {
+		_connection->joinTimedOut();
+	}
+	if (inLobby) _loadingGear.setRotation(_loadingGear.getRotation() + 0.1);
+	return true;
 }
 
 void InLobbyMenu::_messageBoxLoop()
@@ -1044,7 +1202,7 @@ void InLobbyMenu::_messageBoxLoop()
 			// * (char *)0x0089FFDC: is Soku still running
 			if (!*(char *)0x0089FFDC)
 				return;
-			if (SokuLib::sceneId == SokuLib::SCENE_BATTLECL || SokuLib::sceneId == SokuLib::SCENE_BATTLESV) {
+			if (reconnectScene() != ClientReconnect::Scene::Lobby) {
 				if (_messageBoxStop) return;
 				continue;
 			}
@@ -1178,7 +1336,6 @@ void InLobbyMenu::_finishShutdown() noexcept
 	runClientCleanup("leave lobby", [this] { _connection->disconnect(); });
 	runClientCleanup("host thread join", [this] { if (_hostThread.joinable()) _hostThread.join(); });
 	runClientCleanup("Konni thread join", [this] { if (_konniThread.joinable()) _konniThread.join(); });
-	runClientCleanup("join retry thread join", [this] { if (_connectThread.joinable()) _connectThread.join(); });
 	runClientCleanup("message box thread join", [this] { if (_messageBoxThread.joinable()) _messageBoxThread.join(); });
 	runClientCleanup("return lobby textures", [this] { _returnCachedTextures(); });
 }
@@ -1241,6 +1398,8 @@ void InLobbyMenu::_()
 	this->_parent->subchoice = 0;
 	this->_connection->meMutex.lock();
 	this->_connection->getMe()->battleStatus = Lobbies::BATTLE_STATUS_IDLE;
+	this->_connection->setSpectatingScene(false);
+	_resumeNeedsLobbyReset = false;
 	this->_connection->meMutex.unlock();
 	messageBox->active = false;
 }
@@ -1259,14 +1418,11 @@ int InLobbyMenu::onProcess()
 		return false;
 	try {
 		this->_menu->execUiCallbacks();
-		if (!this->_connection->isInit()) {
-			if (!this->_wasConnected) {
-				this->_loadingGear.setRotation(this->_loadingGear.getRotation() + 0.1);
-				return this->_connection->isConnected();
-			}
-			else
-				return false;
+		if (_resumeNeedsLobbyReset && reconnectScene() == ClientReconnect::Scene::Lobby) {
+			if (_connection->isInit()) this->_();
+			else _resetNativeLobby();
 		}
+		if (!this->_connection->isInit()) return _processJoining();
 
 		const auto previousShortcuts = this->_shortcuts;
 		this->routePendingHotkeys();
@@ -1786,7 +1942,7 @@ int InLobbyMenu::onRender()
 	if (this->_disconnected)
 		return 0;
 	try {
-		if (!this->_connection->isInit() && !this->_wasConnected) {
+		if (!this->_connection->isInit()) {
 			this->_messageBox.draw();
 			this->_loadingText.draw();
 			this->_loadingGear.setRotation(-this->_loadingGear.getRotation());
@@ -2895,6 +3051,12 @@ void InLobbyMenu::_renderRelativeRatings()
 void InLobbyMenu::_unhook()
 {
 	if (!_callbacksInstalled) return;
+	_swapCallbacks();
+	_callbacksInstalled = false;
+}
+
+void InLobbyMenu::_swapCallbacks()
+{
 	std::lock_guard<std::mutex> functionMutexGuard(this->_connection->functionMutex);
 	this->_connection->onConnectRequest.swap(this->onConnectRequest);
 	this->_connection->onError.swap(this->onError);
@@ -2907,7 +3069,6 @@ void InLobbyMenu::_unhook()
 	this->_connection->onArcadeEngage.swap(this->onArcadeEngage);
 	this->_connection->onArcadeLeave.swap(this->onArcadeLeave);
 	this->_connection->onDisconnect.swap(this->onDisconnect);
-	_callbacksInstalled = false;
 }
 
 void InLobbyMenu::_addMessageToList(unsigned int channel, unsigned player, const std::string &msg,
@@ -5185,6 +5346,16 @@ void InLobbyMenu::_sendEmote(const LobbyData::Emote &emote)
 
 void InLobbyMenu::updateChat(bool inGame)
 {
+	if (!_disconnected && !_connection->isInit() && SokuLib::sceneId != SokuLib::SCENE_TITLE) {
+		// These hooks run during select, loading and gameplay, where the
+		// lobby menu is suspended. Never consume game input on this path.
+		try { _processJoining(); }
+		catch (const std::exception &e) {
+			_disconnected = true;
+			fprintf(stderr, "Background lobby reconnect failed: %s\n", e.what());
+		}
+		return;
+	}
 	this->_updateRatingQueries();
 	// Prune even while hidden, on the game thread so texture destruction is safe.
 	std::list<Message> retiredMessages;
@@ -5213,7 +5384,7 @@ void InLobbyMenu::updateChat(bool inGame)
 		this->_privateMessageCompletions.clear();
 		this->_commandTabCycleArmed = false;
 	}
-	if (this->_disconnected)
+	if (this->_disconnected || !_connection->isInit())
 		return;
 	const bool outsideLobby = SokuLib::sceneId != SokuLib::SCENE_TITLE;
 	if (outsideLobby != this->_textBubblesOutsideLobby) {

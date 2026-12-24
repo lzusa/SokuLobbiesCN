@@ -99,6 +99,55 @@ static void ratingRequestFailures()
 	std::cout << "PASS rating DNS/connect/timeout/TLS/CA/HTTP failures and bilingual card messages\n";
 }
 
+static void lobbyReconnectPolicy()
+{
+	using namespace std::chrono_literals;
+	auto now = ClientReconnect::Clock::time_point{} + 1h;
+	using Scene = ClientReconnect::Scene;
+	ClientReconnect retry;
+	for (const auto scene : {Scene::Player, Scene::Watch, Scene::Lobby}) {
+		ClientReconnect resumed;
+		resumed.connected(now);
+		require(resumed.schedule(now + 1s, true, false) && resumed.begin(now + 2s, scene), "scene blocked background reconnect");
+		const auto status = ClientReconnect::status(scene);
+		require((status == Lobbies::BATTLE_STATUS_PLAYING) == (scene == Scene::Player), "reconnected game lost playing status");
+		require((status == Lobbies::BATTLE_STATUS_SPECTATING) == (scene == Scene::Watch), "reconnected spectator status wrong");
+		require(IdleTracking::exemptForScene(scene == Scene::Player, scene == Scene::Watch, false,
+			status == Lobbies::BATTLE_STATUS_PLAYING) == (scene == Scene::Player), "reconnected role has wrong exemption");
+		require(ClientReconnect::status(Scene::Lobby) == Lobbies::BATTLE_STATUS_IDLE, "game ended during handshake retained playing");
+	}
+	require(!retry.schedule(now, false, false), "local exit or protocol error retried");
+	require(!retry.schedule(now, true, true), "kick followed by EOF retried");
+	require(!retry.begin(now, Scene::Lobby), "retry without failure");
+	for (const auto delay : {1s, 2s, 4s, 8s, 12s, 15s}) {
+		require(retry.schedule(now, true, false), "transport loss did not schedule a reconnect");
+		require(!retry.schedule(now, true, false), "duplicate disconnect consumed retry budget");
+		require(!retry.begin(now + delay - 1ms, Scene::Lobby), "retry fired early");
+		now += delay;
+		require(!retry.begin(now, Scene::Other), "started reconnect in an unrelated scene");
+		require(retry.begin(now, Scene::Lobby) && !retry.begin(now, Scene::Lobby), "retry was not exactly once");
+		retry.connected(now);
+		now += 2s;
+	}
+	require(!retry.schedule(now, true, false), "unstable server caused endless retries");
+	retry.connected(now);
+	require(retry.schedule(now + 30s, true, false) && retry.attempts == 1, "stable session did not reset budget");
+
+	ClientLobbyWatchdog watchdog;
+	using Action = ClientLobbyWatchdog::Action;
+	watchdog.received(now);
+	require(watchdog.poll(now + 9999ms) == Action::None, "active stream probed early");
+	require(watchdog.poll(now + 10s) == Action::Ping, "silent stream not probed");
+	watchdog.received(now + 14s);
+	require(watchdog.poll(now + 15s) == Action::None, "reply did not cancel timeout");
+	for (int i = 0; i < 5; ++i)
+		require(watchdog.poll(now + 24s + i * 5s) == Action::Ping, "lost a probe or timed out early");
+	require(watchdog.poll(now + 49s) == Action::Timeout, "dead stream never timed out");
+	watchdog.received(now + 50s);
+	require(watchdog.poll(now + 5min) == Action::Ping, "resume from sleep caused immediate timeout");
+	std::cout << "PASS lobby reconnect budget, battle and spectator roles and quiet TCP watchdog\n";
+}
+
 static void idleReportingClock()
 {
 	using namespace std::chrono_literals;
@@ -528,7 +577,7 @@ int main() {
 		require(clientPacketSize(Lobbies::OPCODE_OLLEH) == sizeof(Lobbies::PacketOlleh) &&
 			clientPacketSize(Lobbies::OPCODE_MESSAGE) == sizeof(Lobbies::PacketMessage) && clientPacketSize(255) == 0,
 			"legacy frame sizes changed");
-		nearbyRatingCardStacking(); ratingRequestFailures(); idleReportingClock(); ratingUtf8CrashRegression(); cancellationAndLatestTaskSafety(); httpCallbackSafety(); workerExceptionSafety(); constructionAndMembershipSafety(); callbackAndCleanupSafety();
+		nearbyRatingCardStacking(); ratingRequestFailures(); lobbyReconnectPolicy(); idleReportingClock(); ratingUtf8CrashRegression(); cancellationAndLatestTaskSafety(); httpCallbackSafety(); workerExceptionSafety(); constructionAndMembershipSafety(); callbackAndCleanupSafety();
 		inboxBoundsAndOwnership(); nonblockingConnect(); chatLogFile(); shortLobbyMessages();
 		return 0;
 	} catch (const std::exception &error) { std::cerr << "FAIL " << error.what() << '\n'; return 1; }

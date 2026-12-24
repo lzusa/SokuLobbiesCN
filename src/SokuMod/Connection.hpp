@@ -57,6 +57,7 @@ private:
 	std::string _transportError;
 	bool _disconnectNotified = false;
 	bool _receivedKick = false;
+	std::atomic_bool _retryableFailure{false};
 	std::mutex _heartbeatMutex;
 	Lobbies::PacketPosition _heartbeat{0, 0, 0, 0, Lobbies::BATTLE_STATUS_IDLE};
 	std::atomic_bool _heartbeatReady{false};
@@ -101,7 +102,7 @@ private:
 	void _connectLoop();
 	void _runWorker(void (Connection::*work)(), const char *label) noexcept;
 	void _sendLoop();
-	void _failTransport(const std::string &reason);
+	void _failTransport(const std::string &reason, bool retryable = false);
 	void _stopTransport();
 	void _publishHeartbeat();
 	void _queueHeartbeat();
@@ -146,6 +147,10 @@ public:
 	Connection(const std::string &host, unsigned short port, const Player &initParams);
 	~Connection();
 	void startThread();
+	std::shared_ptr<Connection> freshTransport() const;
+	bool retryableFailure() const { return _retryableFailure.load(); }
+	bool receivedKick() const { return _receivedKick; }
+	void joinTimedOut();
 	void setPassword(const std::string &pwd);
 	void setInitialPlayer(const Player &player); // Game thread, before requesting HELLO.
 	void error(const std::string &msg);

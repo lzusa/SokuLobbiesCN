@@ -147,7 +147,11 @@ private:
 
 	std::shared_ptr<Connection> _connection;
 	SokuLib::MenuConnect *_parent;
-	bool _wasConnected = false;
+	ClientReconnect _reconnect;
+	ClientReconnect::Clock::time_point _joinDeadline{};
+	unsigned _displayedAttempt = 0;
+	bool _sessionCleanupPending = false;
+	bool _resumeNeedsLobbyReset = false;
 	bool _callbacksInstalled = false;
 	std::atomic_bool _messageBoxStop{false};
 	ClientArcadeMembership _arcadeMembership;
@@ -235,7 +239,6 @@ private:
 	std::unique_ptr<class SmallHostlist> _hostlist;
 	std::vector<std::unique_ptr<class SmallHostlist>> _retiredHostlists;
 	std::vector<uint32_t> _insideElevator;
-	std::thread _connectThread;
 	unsigned char _elevatorCtr = 0;
 	bool _elevatorOut = false;
 	std::queue<MessageBoxArgs> _messageBoxQueue;
@@ -446,7 +449,11 @@ private:
 	void _startHosting();
 	void _hostRegistrationLoop();
 	void _konniRegistrationLoop();
-	void _connectLoop();
+	void _requestJoin();
+	bool _processJoining();
+	void _resetLobbySession(bool inLobby);
+	void _resetNativeLobby();
+	void _swapCallbacks();
 	void _messageBoxLoop();
 	void _runWorker(void (InLobbyMenu::*work)(), const char *label) noexcept;
 	void _updateCompositionSprite();
