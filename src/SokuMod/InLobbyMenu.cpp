@@ -898,20 +898,7 @@ InLobbyMenu::InLobbyMenu(LobbyMenu *menu, SokuLib::MenuConnect *parent, const st
 		const auto me = this->_connection->getMe();
 		if (me && player > 0 && static_cast<uint32_t>(player) == me->id)
 			colorOverride = ownChatColor;
-		bool autoPopup = chatPopupMode == CHAT_POPUP_ALL || (chatPopupMode == CHAT_POPUP_OPPONENTS && opponentMessage);
-		const bool inBattle =
-			SokuLib::sceneId == SokuLib::SCENE_BATTLECL ||
-			SokuLib::sceneId == SokuLib::SCENE_BATTLESV ||
-			SokuLib::newSceneId == SokuLib::SCENE_BATTLECL ||
-			SokuLib::newSceneId == SokuLib::SCENE_BATTLESV;
-		if (inBattle && opponentMessage && chatPopupMode != CHAT_POPUP_NEVER) {
-			this->_battleOpponentChatPopup.store(true, std::memory_order_relaxed);
-			// _addMessageToList deliberately suppresses generic automatic
-			// popups during battle. Opponent messages are the one explicit
-			// exception: without starting the timer here the flag is cleared
-			// again on the next update and the message never becomes visible.
-			this->_chatTimer = 900;
-		}
+		const bool autoPopup = chatPopupMode == CHAT_POPUP_ALL || (chatPopupMode == CHAT_POPUP_OPPONENTS && opponentMessage);
 		auto endsWith = [&msg](const char *suffix) {
 			auto length = strlen(suffix);
 
@@ -929,7 +916,7 @@ InLobbyMenu::InLobbyMenu(LobbyMenu *menu, SokuLib::MenuConnect *parent, const st
 			SokuLib::newSceneId == SokuLib::SCENE_BATTLEWATCH;
 		if (chatPopupMode != CHAT_POPUP_NEVER && !playerPresenceMessage && !spectating)
 			playSound(49);
-		this->_addMessageToList(channel, player, localizeLobbyMessage(msg), colorOverride, autoPopup);
+		this->_addMessageToList(channel, player, localizeLobbyMessage(msg), colorOverride, autoPopup, opponentMessage);
 		this->_saveRecentOpponent();
 	};
 	this->_connection->onConnectRequest = [this](const std::string &ip, unsigned short port, bool spectate){
@@ -2922,7 +2909,8 @@ void InLobbyMenu::_unhook()
 	_callbacksInstalled = false;
 }
 
-void InLobbyMenu::_addMessageToList(unsigned int channel, unsigned player, const std::string &msg, std::optional<unsigned> colorOverride, bool autoPopup)
+void InLobbyMenu::_addMessageToList(unsigned int channel, unsigned player, const std::string &msg,
+	std::optional<unsigned> colorOverride, bool autoPopup, bool opponentMessage)
 {
 	const auto isBattleOrCharacterSelect = [](unsigned scene) {
 		return scene == SokuLib::SCENE_BATTLECL ||
@@ -2930,17 +2918,19 @@ void InLobbyMenu::_addMessageToList(unsigned int channel, unsigned player, const
 			scene == SokuLib::SCENE_SELECTCL ||
 			scene == SokuLib::SCENE_SELECTSV;
 	};
-	const bool suppressPopup = isBattleOrCharacterSelect(SokuLib::sceneId) ||
+	const bool inMatch = isBattleOrCharacterSelect(SokuLib::sceneId) ||
 		isBattleOrCharacterSelect(SokuLib::newSceneId);
 
-	// Red messages override the chat popup preference outside a match, but must not
-	// interrupt battle or character-selection input by opening the chat there.
-	if (channel == 0xFF0000) {
-		if (!suppressPopup) {
-			this->_errorChatPopup.store(true, std::memory_order_relaxed);
+	if (inMatch) {
+		// Keep the popup visible across the select-to-battle transition.
+		if (autoPopup && opponentMessage) {
+			this->_battleOpponentChatPopup.store(true, std::memory_order_relaxed);
 			this->_chatTimer = 900;
 		}
-	} else if (autoPopup && !suppressPopup)
+	} else if (channel == 0xFF0000) {
+		this->_errorChatPopup.store(true, std::memory_order_relaxed);
+		this->_chatTimer = 900;
+	} else if (autoPopup)
 		this->_chatTimer = 900;
 	std::lock_guard<std::mutex> lock(this->_chatMessagesMutex);
 	this->_chatMessages.emplace_front();

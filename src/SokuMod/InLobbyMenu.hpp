@@ -376,7 +376,8 @@ private:
 	std::map<unsigned, int> _textSize;
 
 	void _updateMessageSprite(SokuLib::Vector2i pos, unsigned int remaining, SokuLib::Vector2i realSize, SokuLib::DrawUtils::Sprite &sprite, unsigned char alpha);
-	void _addMessageToList(unsigned channel, unsigned player, const std::string &msg, std::optional<unsigned> colorOverride = std::nullopt, bool autoPopup = true);
+	void _addMessageToList(unsigned channel, unsigned player, const std::string &msg,
+		std::optional<unsigned> colorOverride = std::nullopt, bool autoPopup = true, bool opponentMessage = false);
 	void _updateRecentOpponent();
 	void _restoreRecentOpponent();
 	void _saveRecentOpponent(bool leavingLobby = false);
