@@ -50,7 +50,9 @@ class NativeCoreTest(unittest.TestCase):
         self.log.seek(0)
         output = self.log.read().decode("utf-8", "replace")
         self.assertNotIn("ERROR: AddressSanitizer", output)
+        self.assertNotIn("ERROR: LeakSanitizer", output)
         self.assertNotIn("runtime error:", output)
+        self.assertEqual(0, process.returncode, output)
 
     def wait(self, predicate, timeout=5):
         deadline = time.monotonic() + timeout
@@ -101,6 +103,24 @@ class NativeCoreTest(unittest.TestCase):
     def ready(self, identifier=1):
         return self.wait(lambda: next((game for ident, game in self.status()[0].items()
                                       if ident == identifier and game["flags"] & 1), None))
+
+    def test_cli_rejects_invalid_configuration_and_keeps_live_socket(self):
+        executable = os.environ["SOKU_NATIVE_CORE"]
+        for args, message in (
+            ([], "usage: --ipc"),
+            (["--ipc"], "missing argument"),
+            (["--unknown", "value"], "unknown argument"),
+            (["--ipc", self.ipc, "--first-port", "65536"], "usage: --ipc"),
+            (["--ipc", self.ipc, "--first-port", "6000", "--last-port", "5999"], "invalid ports"),
+            (["--ipc", self.ipc, "--public-ip", "::1"], "public IP must be IPv4"),
+            (["--ipc", self.ipc], "IPC bind"),
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run([executable, *args], capture_output=True, text=True, timeout=3)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(message, result.stderr)
+        self.assertTrue(Path(self.ipc).is_socket())
+        self.assertEqual({}, self.status()[0])
 
     def test_real_replay_concurrent_watchers_and_reentry(self):
         self.snapshot()

@@ -75,6 +75,7 @@ class NativeHub(legacy.Hub):
         self._native_id = 0
         self.native_stats = {}
         self._native_config = None
+        self._next_native_config = 0
         self._native_error = None
         self._next_stats = 0
 
@@ -206,9 +207,13 @@ class NativeHub(legacy.Hub):
             config += bytes([bool(self.map_relay)])
             if self.map_relay:
                 config += endpoint(*legacy.target_endpoint(self.map_relay))
-            if config != self._native_config:
+            config_changed = config != self._native_config
+            # A fast core restart can happen between two IPC polls.
+            if config_changed or now >= self._next_native_config:
                 self.rpc(config)
                 self._native_config = config
+                self._next_native_config = now + 5
+            if config_changed:
                 self.publications.put("runtime", "trusted", sorted(self.konni_probe_ips))
             if now >= self._next_sync and now >= self._recover_until:
                 packet = b"\x01" + struct.pack("<H", len(self.games))
