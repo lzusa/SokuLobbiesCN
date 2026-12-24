@@ -210,9 +210,12 @@ class NativeCoreTest(unittest.TestCase):
                                 allow_private_targets=True, verify_spectating=True)
         try:
             entry = dict(machine=1, generation=1, host="127.0.0.1", port=self.native.port,
-                         host_name="LobbyH", client_name="LobbyC", game_id=GUID.hex())
+                         host_name="LobbyH", client_name="LobbyC", game_id=GUID.hex(),
+                         host_uid=4350818483437999247, client_uid=0)
             hub.snapshots[6011] = (1, time.monotonic(), [entry])
             hub.cleanup(time.monotonic())
+            game, = hub.games.values()
+            self.assertEqual((4350818483437999247, 0), (game["host_uid"], game["client_uid"]))
             self.ready()
             hub._next_native = 0
             hub.tick_sessions(time.monotonic())
@@ -220,6 +223,8 @@ class NativeCoreTest(unittest.TestCase):
             self.assertEqual("LobbyH", visible["host_name"])
             self.assertEqual("sanae", visible["client_character"])
             self.assertIn("score_available", visible)
+            self.assertNotIn("host_uid", visible)
+            self.assertNotIn("client_uid", visible)
             self.assertFalse(hub.native_stats["rx_packets"] == 0)
             hub.snapshots[6011] = (1, time.monotonic(), [dict(entry, spectating_allowed=False)])
             hub._next_sync = hub._next_native = 0

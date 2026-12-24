@@ -52,7 +52,9 @@ require operator review; the service does not promise exactly-once remote effect
 External streams are adopted only with native routing/replay evidence and profile
 matching; message differences and empty select-scene characters are not identity.
 Server PUTs also include `host_country` and `client_country` from the lobby-IP
-metadata worker. When that worker is configured, first publication waits for it
+metadata worker, and `host_uid` and `client_uid`: the `uniqueId` each seat sent in
+its lobby HELLO (the `SokuReplaysID` registry value, 0 when unknown). Konni uses
+them to attribute recorded games to players; they are not listed in `/games`. When that worker is configured, first publication waits for it
 to process both seats. Unknown countries remain empty rather than being guessed
 from the relay IP. Existing registrations are not re-PUT just to change flags.
 

@@ -984,6 +984,8 @@ std::string Server::_makeSpectatorSnapshot()
 				{"ipv6", room.ipv6}, {"port6", room.port6},
 				{"host_ip", machine.host->getIp().toString()},
 				{"client_ip", guest->getIp().toString()},
+				{"host_uid", machine.host->getUniqueId()},
+				{"client_uid", guest->getUniqueId()},
 				{"game_id", versionHex(machine.host->getVersionString())},
 				{"host_name", machine.host->getName()}, {"client_name", guest->getName()}
 			});

@@ -35,6 +35,7 @@ static void require(bool condition, const char *message)
 struct ServerConnectionTestAccess {
 	static void session(Connection &c, const std::string &name) { c._name = c._realName = name; c._init.store(true); }
 	static void room(Connection &c) { c._room = {"8.8.8.8", 10800, "", 0}; }
+	static void uniqueId(Connection &c, unsigned long long id) { c._uniqueId = id; }
 	static void age(Connection &c, std::chrono::seconds age) {
 		std::lock_guard<std::mutex> lock(c._activityMutex);
 		c._lastActivity = std::chrono::steady_clock::now() - age;
@@ -169,6 +170,12 @@ static void spectatorEndpointCompatibility()
 	ServerTestAccess::message(f.server, *f.b, report);
 	auto snapshot = nlohmann::json::parse(ServerTestAccess::spectatorSnapshot(f.server));
 	require(snapshot["games"][0]["spectator_candidates"].empty(), "unnegotiated extension accepted");
+	require(snapshot["games"][0]["host_uid"] == 0 && snapshot["games"][0]["client_uid"] == 0, "unknown uniqueId not published as 0");
+	ServerConnectionTestAccess::uniqueId(*f.a, 4350818483437999247ULL);
+	ServerConnectionTestAccess::uniqueId(*f.b, 7);
+	snapshot = nlohmann::json::parse(ServerTestAccess::spectatorSnapshot(f.server));
+	require(snapshot["games"][0]["host_uid"] == 4350818483437999247ULL, "host uniqueId missing from snapshot");
+	require(snapshot["games"][0]["client_uid"] == 7, "client uniqueId missing from snapshot");
 	ServerTestAccess::message(f.server, *f.b, "/__speccap");
 	ServerTestAccess::message(f.server, *f.b, "/__specip stale 1 1.1.1.1 10900 - 0");
 	ServerTestAccess::message(f.server, *f.b, report);

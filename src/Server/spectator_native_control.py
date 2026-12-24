@@ -167,6 +167,7 @@ class NativeHub(legacy.Hub):
                                 lobby_names=[host_name, client_name],
                                 host_name=host_name, client_name=client_name,
                                 host_ip=str(entry.get("host_ip") or ""), client_ip=str(entry.get("client_ip") or ""),
+                                host_uid=int(entry.get("host_uid") or 0), client_uid=int(entry.get("client_uid") or 0),
                                 listed=entry.get("spectating_allowed", True) is True,
                                 native_allowed=entry.get("spectating_allowed", True) is True,
                                 message=str(registration.get("message") or entry.get("message") or

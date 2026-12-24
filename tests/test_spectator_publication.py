@@ -33,7 +33,7 @@ class PublicationTests(unittest.TestCase):
     def ready(self, hub):
         game = dict(publication_key="flow", listed=True, publish_konni=True,
                     discovered=time.monotonic()-10, port=5001, message="Original description", host_name="H", client_name="C",
-                    host_country="kr", client_country="jp")
+                    host_country="kr", client_country="jp", host_uid=4350818483437999247, client_uid=7)
         session = SimpleNamespace(available=True, upstream_target=(socket.AF_INET, "8.8.8.8", 10800), success=b"")
         game["session"] = session
         hub.games[1] = game
@@ -166,6 +166,7 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual("Original description", json.loads(http.call_args[0][0].data)["message"])
             payload = json.loads(http.call_args[0][0].data)
             self.assertEqual(("kr", "jp"), (payload["host_country"], payload["client_country"]))
+            self.assertEqual((4350818483437999247, 7), (payload["host_uid"], payload["client_uid"]))
 
     @patch.object(publisher.socket, "getaddrinfo", return_value=[])
     def test_existing_external_message_reused_and_missing_list_not_republished(self, dns):

@@ -76,7 +76,9 @@ def publish_next(hub):
             payload = dict(host=hub.public_ip, port=game["port"],
                            profile_name=hub._native_profile_name(session, game["host_name"]), message=message,
                            host_country=game.get("host_country", ""),
-                           client_country=game.get("client_country", ""))
+                           client_country=game.get("client_country", ""),
+                           host_uid=game.get("host_uid", 0),
+                           client_uid=game.get("client_uid", 0))
             record = dict(state="submitting", payload=payload, time=time.time())
             # Persist BEFORE network I/O. Crash or lost response must not trigger a second request.
             if not hub.publications.claim(flow, record):
