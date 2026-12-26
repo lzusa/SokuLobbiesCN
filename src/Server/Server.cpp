@@ -196,13 +196,24 @@ void Server::run(unsigned short port, unsigned maxPlayers, const std::string &na
 		logLine() << "Listening on port " << port << std::endl;
 		logMutex.unlock();
 	#endif
-		if (this->_listener.listen(port) != sf::Socket::Done)
-			return;
-		this->_listener.setBlocking(false);
-		_networkUdpBound = _networkUdp.bind(port) == sf::Socket::Done;
-		_networkUdp.setBlocking(false);
-		this->_registerToMainServer();
+		bool localOnly = false;
+#ifdef __linux__
+		if (std::getenv("SOKU_HANDOFF_FD"))
+			localOnly = _managedStartup();
+		else
+#endif
+		{
+			if (this->_listener.listen(port) != sf::Socket::Done)
+				return;
+			this->_listener.setBlocking(false);
+			_networkUdpBound = _networkUdp.bind(port) == sf::Socket::Done;
+			_networkUdp.setBlocking(false);
+		}
+		if (!localOnly) this->_registerToMainServer();
 		while (this->_opened) {
+#ifdef __linux__
+			if (_control >= 0) _pollControl();
+#endif
 			if (sf::Socket::Done == this->_listener.accept(*socket)) {
 				auto addr = socket->getRemoteAddress();
 
@@ -230,7 +241,7 @@ void Server::run(unsigned short port, unsigned maxPlayers, const std::string &na
 			if (std::chrono::steady_clock::now() - this->_lastSpectatorPublish >= std::chrono::seconds(3)) {
 				this->_lastSpectatorPublish = std::chrono::steady_clock::now();
 				_refreshAnnouncement();
-				this->_publishSpectatorSnapshot();
+				if (!localOnly) this->_publishSpectatorSnapshot();
 			}
 			if (future.wait_for(std::chrono::milliseconds(_networkUdpBound ? 0 : 100)) == std::future_status::ready) {
 				const auto command = future.get();
@@ -307,11 +318,11 @@ bool Server::_broadcastChat(Connection &source, const Lobbies::PacketMessage &pa
 	return true;
 }
 
-void Server::_prepareConnectionHandlers(Connection &connection)
+void Server::_prepareConnectionHandlers(Connection &connection, unsigned restoredId)
 {
 	_state->requireOwner();
-	bool ok = false;
-	unsigned id = 1;
+	bool ok = restoredId != 0;
+	unsigned id = restoredId ? restoredId : 1;
 
 	while (!ok) {
 		ok = true;
@@ -669,7 +680,7 @@ void Server::_prepareConnectionHandlers(Connection &connection)
 #ifdef __linux__
 	connection.bindNetwork(_network);
 #endif
-	connection.startThread();
+	if (!restoredId) connection.startThread();
 }
 
 std::string Server::_sanitizeName(const std::string &name, const Connection *con)

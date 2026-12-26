@@ -6,6 +6,7 @@
 // type; never downcast an ordinary TcpSocket just to access its native handle.
 class ServerTcpSocket : public sf::TcpSocket {
 public:
+	void adopt(int fd) { setBlocking(false); create(fd); }
 	sf::SocketHandle nativeHandle() const { return getHandle(); }
 };
 
@@ -13,6 +14,7 @@ public:
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 
 class Connection;
 
@@ -33,6 +35,7 @@ public:
 	void wake(uint64_t token);
 	Stats stats() const;
 	void stop();
+	std::unique_lock<std::mutex> pause();
 private:
 	struct Impl;
 	std::unique_ptr<Impl> _impl;

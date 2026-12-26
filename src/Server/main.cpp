@@ -13,11 +13,11 @@ static Server *serv = nullptr;
 static bool readLobbyBackground(Lobbies::LobbyBackground &background)
 {
 	const char *value = std::getenv("SOKU_LOBBY_LAYOUT");
-	if (!value || !*value || std::strcmp(value, "classic") == 0) {
+	if (value && std::strcmp(value, "classic") == 0) {
 		background = Lobbies::LOBBY_BACKGROUND_CLASSIC;
 		return true;
 	}
-	if (std::strcmp(value, "mansion-v2") == 0) {
+	if (!value || !*value || std::strcmp(value, "mansion-v2") == 0) {
 		background = Lobbies::LOBBY_BACKGROUND_MANSION_V2;
 		return true;
 	}

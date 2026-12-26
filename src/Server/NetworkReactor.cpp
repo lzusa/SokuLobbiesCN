@@ -29,7 +29,7 @@ struct NetworkReactor::Impl {
 	};
 	int epoll = -1, signal = -1;
 	std::thread worker;
-	std::mutex mutex;
+	std::mutex mutex, gate;
 	bool stopping = false;
 	std::vector<Entry> additions;
 	std::unordered_set<uint64_t> wakeups;
@@ -155,6 +155,7 @@ struct NetworkReactor::Impl {
 				const auto flags = entry.events; entry.events = 0;
 				Interest interest;
 				++steps;
+				std::lock_guard<std::mutex> lock(gate);
 				try { interest = entry.step(flags); }
 				catch (const std::exception &e) {
 					logLine(AsyncLog::Priority::Critical) << "[network-reactor] token=" << token << " error=" << e.what();
@@ -171,6 +172,7 @@ struct NetworkReactor::Impl {
 };
 
 NetworkReactor::NetworkReactor() : _impl(std::make_unique<Impl>()) {}
+std::unique_lock<std::mutex> NetworkReactor::pause() { return std::unique_lock<std::mutex>(_impl->gate); }
 NetworkReactor::~NetworkReactor() { stop(); }
 bool NetworkReactor::add(const std::shared_ptr<Connection> &c) {
 	std::lock_guard<std::mutex> lock(_impl->mutex);

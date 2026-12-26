@@ -76,6 +76,7 @@ if (SFML_FOUND)
 		src/Server/AsyncLog.hpp
 		src/Server/StateExecutor.hpp
 		src/Server/NetworkReactor.cpp
+		src/Server/HotUpdate.cpp
 		src/Server/NetworkReactor.hpp
 		src/Server/Server.cpp
 		src/Server/Server.hpp

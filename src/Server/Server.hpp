@@ -38,8 +38,22 @@ private:
 	Lobbies::LobbyBackground _background = Lobbies::LOBBY_BACKGROUND_CLASSIC;
 	const char *_password = nullptr;
 	Connection::LobbyInfo _infos;
+#ifdef __linux__
+	template<class T> struct InheritedSocket : T {
+		void adopt(int fd) { this->setBlocking(false); this->create(fd); }
+	};
+	InheritedSocket<sf::TcpListener> _listener;
+	InheritedSocket<sf::UdpSocket> _networkUdp;
+	int _control = -1;
+	bool _managedStartup();
+	void _pollControl();
+	bool _protectedSession() const;
+	struct Archive;
+	void _transfer(Archive &a);
+#else
 	sf::TcpListener _listener;
 	sf::UdpSocket _networkUdp;
+#endif
 	bool _networkUdpBound = false;
 	std::chrono::steady_clock::time_point _nextNetworkGradePublish{};
 	std::chrono::steady_clock::time_point _nextNetworkGradeRefresh{};
@@ -92,7 +106,7 @@ private:
 
 	void _processCommands(Connection *author, const std::string &msg);
 	std::string _sanitizeName(const std::string &name, const Connection *con);
-	void _prepareConnectionHandlers(Connection &connection);
+	void _prepareConnectionHandlers(Connection &connection, unsigned restoredId = 0);
 	std::vector<std::shared_ptr<Connection>> _recipients(uint32_t exceptId = 0, const Connection *except = nullptr);
 	void _broadcast(const void *packet, size_t size, OutboundQueue::Traffic traffic = OutboundQueue::Traffic::Control,
 		uint64_t key = 0, uint32_t exceptId = 0, const Connection *except = nullptr);
@@ -156,7 +170,7 @@ public:
 	Server();
 	~Server();
 	void run(unsigned short port, unsigned maxPlayers, const std::string &name, const char *password,
-		Lobbies::LobbyBackground background = Lobbies::LOBBY_BACKGROUND_CLASSIC);
+		Lobbies::LobbyBackground background = Lobbies::LOBBY_BACKGROUND_MANSION_V2);
 	void close();
 };
 
