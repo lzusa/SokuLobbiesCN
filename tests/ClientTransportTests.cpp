@@ -552,6 +552,12 @@ int main() {
 			require(caught, "invalid ratings response was not safely rejected");
 		}
 		require(parseRatingsJson("{\"players\":[]}")["players"].is_array(), "valid ratings JSON rejected");
+		require(cumulativeWinPercent(parseRatingsJson(R"({"wins":63,"losses":27})")) == 70.0, "cumulative win rate");
+		require(cumulativeWinPercent(parseRatingsJson(R"({"wins":0,"losses":3})")) == 0.0, "winless player");
+		require(cumulativeWinPercent(parseRatingsJson(R"({"wins":4,"losses":0})")) == 100.0, "undefeated player");
+		for (const auto *row : {R"({"wins":0,"losses":0})", R"({"wins":3})", R"({"games":42})",
+			R"({"wins":-2,"losses":5})", R"({"wins":1,"losses":null})", R"({"wins":"3","losses":2})"})
+			require(!cumulativeWinPercent(parseRatingsJson(row)), "unavailable win rate should stay hidden");
 		bool typeCaught = false;
 		try { parseRatingsJson("{\"players\":42}")["players"].get<std::string>(); }
 		catch (const std::exception &) { typeCaught = true; }

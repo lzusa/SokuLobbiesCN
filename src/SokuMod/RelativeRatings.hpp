@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -23,6 +24,7 @@ public:
 		std::string handle;
 		double value = 0;
 		double deviation = 0;
+		std::optional<double> winPercent;
 		unsigned games = 0;
 		std::vector<CharacterRating> characters;
 	};

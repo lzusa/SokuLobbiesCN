@@ -2826,18 +2826,20 @@ void InLobbyMenu::_renderRelativeRatings()
 		return found == lobbyData->emotesByName.end() ? nullptr : &found->second->sprite;
 	};
 	const bool wideView = defaultWideView || this->_freeCamera;
-	auto makeLines = [&](const Player &player, bool compact) {
+	auto makeLines = [&](const Player &player, bool own, bool rated, const RelativeRatings::Rating &rating) {
 		std::vector<std::wstring> lines;
-		RelativeRatings::Rating rating;
 		const auto playerName = convertEncoding<char, wchar_t, UTF8Decode, UTF16Encode>(ClientNames::displayName(player.name));
 		lines.push_back(playerName);
-		if (!lobbyData->relativeRatings().lookup(player.name, rating)) {
+		if (!rated) {
 			lines.push_back(RatingRequests::text(lobbyData->relativeRatings().requestStatus(player.name), chineseLanguage));
 			return lines;
 		}
 		wchar_t score[96];
 		// Keep the API's raw RD in the cache; the displayed interval is +/-2 RD.
-		std::swprintf(score, 96, L"%.0f \u00B1%.0f", rating.value, rating.deviation * 2.0);
+		if (!own && rating.winPercent)
+			std::swprintf(score, 96, L"%.0f \u00B1%.0f  %.1f%%", rating.value, rating.deviation * 2.0, *rating.winPercent);
+		else
+			std::swprintf(score, 96, L"%.0f \u00B1%.0f", rating.value, rating.deviation * 2.0);
 		lines.push_back(score);
 		for (const auto &character : rating.characters) {
 			wchar_t line[80];
@@ -2846,21 +2848,21 @@ void InLobbyMenu::_renderRelativeRatings()
 			else
 				std::swprintf(line, 80, L"%ls  %.0f", ratingCharacterName(character.code).c_str(), character.rating);
 			lines.push_back(line);
-			if (compact) break;
+			if (wideView && !own) break;
 		}
 		return lines;
 	};
 	auto drawCard = [&](uint32_t id, const Player &player, bool own, int anchorX, int anchorY,
 		bool measureOnly = false, std::optional<SokuLib::Vector2i> position = std::nullopt) {
 		const bool compact = wideView && !own;
-		auto lines = makeLines(player, compact);
+		RelativeRatings::Rating styledRating;
+		const bool rated = lobbyData->relativeRatings().lookup(player.name, styledRating);
+		auto lines = makeLines(player, own, rated, styledRating);
 		std::string fingerprint;
 		for (const auto &line : lines) {
 			fingerprint += convertEncoding<wchar_t, char, UTF16Decode, UTF8Encode>(line);
 			fingerprint.push_back('\n');
 		}
-		RelativeRatings::Rating styledRating;
-		const bool rated = lobbyData->relativeRatings().lookup(player.name, styledRating);
 		std::vector<std::wstring> counts(lines.size());
 		if (rated && counts.size() > 1) {
 			counts[1] = L"(" + std::to_wstring(styledRating.games) + L")";

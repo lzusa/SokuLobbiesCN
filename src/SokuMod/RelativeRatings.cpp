@@ -332,6 +332,7 @@ bool RelativeRatings::_publish(const std::string &text)
 			record.value = entry.value("rating", 0.0);
 			record.deviation = entry.value("rd", 0.0);
 			record.games = entry.value("games", 0u);
+			record.winPercent = cumulativeWinPercent(entry);
 			if (!validRecord(record))
 				return false;
 			if (entry.contains("characters") && entry["characters"].is_array()) {
