@@ -1210,7 +1210,7 @@ void Connection::_updateSpectatorEndpoint()
 			if (_connected && _init && _me && _spectatorEndpointSupported && !_spectatingArcade &&
 				_spectatorLookupSession == _session.load() && _spectatorLookupMachine == _me->machineId &&
 				_spectatorLookupToken == _spectatorRequest && _me->battleStatus == Lobbies::BATTLE_STATUS_PLAYING) {
-				const auto text = "/__specip " + _spectatorLookupToken + (report.allowed ? " 1 " : " 0 ") +
+				const auto text = "/__specip " + _spectatorLookupToken + " 1 " +
 					(report.port ? report.ipv4 : "-") + " " + std::to_string(report.port) + " " +
 					(report.port6 ? report.ipv6 : "-") + " " + std::to_string(report.port6);
 				Lobbies::PacketMessage packet{0, 0, text}; send(&packet, sizeof(packet));
@@ -1223,12 +1223,10 @@ void Connection::_updateSpectatorEndpoint()
 		_me->battleStatus != Lobbies::BATTLE_STATUS_PLAYING) return;
 	_spectatorLookupToken = _spectatorRequest;
 	_spectatorLookupSession = _session.load(); _spectatorLookupMachine = _me->machineId;
-	const bool allowed = allowSpectators;
 	const auto localPort = hostPort;
 	try {
-		_spectatorLookup = std::async(std::launch::async, [this, allowed, localPort] {
-			SpectatorEndpoint::Report report; report.present = true; report.allowed = allowed;
-			if (!allowed) return report;
+		_spectatorLookup = std::async(std::launch::async, [this, localPort] {
+			SpectatorEndpoint::Report report; report.present = true;
 			// Optional reporting must never invoke onHostRequest/setupHost or
 			// turn an IP lookup failure into a gameplay error. IPv6 is independent.
 			report.ipv6 = getMyIpv6();

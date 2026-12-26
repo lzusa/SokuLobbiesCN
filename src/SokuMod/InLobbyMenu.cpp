@@ -6727,11 +6727,8 @@ void InLobbyMenu::_startHosting()
 {
 	auto ranked = this->_connection->getMe()->settings.hostPref & Lobbies::HOSTPREF_PREFER_RANKED;
 
-	const bool allowSpectatorsForThisHost = allowSpectators;
 	_hostRegistrations.cancel();
-	this->_parent->setupHost(hostPort, allowSpectatorsForThisHost);
-	if (!allowSpectatorsForThisHost)
-		return;
+	this->_parent->setupHost(hostPort, true);
 	// Capture game/profile/configuration data on the game thread.
 	HostRegistration job;
 	job.port = hostPort;

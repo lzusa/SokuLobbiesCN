@@ -162,7 +162,7 @@ std::wstring localizedOptionName(const std::string &name)
 		{"Language", L"\u8BED\u8A00"}, {"Chat Popup Mode", L"\u804A\u5929\u5F39\u51FA\u6A21\u5F0F"}, {"Text Bubbles", L"\u804A\u5929\u6C14\u6CE1"},
 		{"Max Chat Messages", L"\u6700\u5927\u804A\u5929\u8BB0\u5F55"}, {"Chat Key", L"\u804A\u5929\u6846\u6309\u952E"}, {"Opponent Chat Color", L"\u5BF9\u624B\u804A\u5929\u989C\u8272"},
 		{"Host IP", L"\u5BF9\u6218 IP"}, {"Chat Logs", L"\u804A\u5929\u65E5\u5FD7"}, {"Reset Config", L"\u91CD\u7F6E\u914D\u7F6E"}, {"Quick Messages", L"\u5FEB\u6377\u5BF9\u8BDD"},
-		{"Rating Settings", L"\u7B49\u7EA7\u5206\u8BBE\u7F6E"}, {"Allow Spectators", L"\u5141\u8BB8\u89C2\u6218"},
+		{"Rating Settings", L"\u7B49\u7EA7\u5206\u8BBE\u7F6E"},
 		{"Lobby Background", L"大厅背景"}, {"Custom Background Files", L"自定义背景文件"},
 		{"Default Wide View", L"\u9ED8\u8BA4\u5E7F\u89C6\u89D2"},
 		{"Battle Chat Hold", L"\u5BF9\u5C40\u804A\u5929\u957F\u6309"},
@@ -419,17 +419,6 @@ OptionsMenu::OptionsMenu(LobbyMenu *parent) :
 		}
 	});
 	this->_addOption({
-		"Allow Spectators",
-		{{"Off", 0}, {"On", 1}},
-		[] { return allowSpectators ? 1u : 0u; },
-		[](unsigned value) {
-			if (!saveUnsigned(L"AllowSpectators", value != 0))
-				return false;
-			allowSpectators = value != 0;
-			return true;
-		}
-	});
-	this->_addOption({
 		"Default Wide View",
 		{{"Off", 0}, {"On", 1}},
 		[] { return defaultWideView ? 1u : 0u; },
@@ -579,7 +568,7 @@ OptionsMenu::OptionsMenu(LobbyMenu *parent) :
 			if (name == "Chat Key") return 5;
 			if (name == "Battle Chat Hold") return 5;
 			if (name == "Host IP") return 6;
-			if (name == "Allow Spectators" || name == "Default Wide View" || name == "Lobby Background" ||
+			if (name == "Default Wide View" || name == "Lobby Background" ||
 				name == "Custom Background Files") return 7;
 			if (name == "Language") return 8;
 			if (name == "Max Chat Messages") return 9;

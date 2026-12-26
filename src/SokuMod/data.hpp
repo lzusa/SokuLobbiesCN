@@ -39,7 +39,6 @@ extern unsigned opponentChatColor;
 extern unsigned ownChatColor;
 extern bool showTextBubbles;
 extern bool relativeRatingsEnabled;
-extern bool allowSpectators;
 extern bool defaultWideView;
 constexpr unsigned SimpleLobbyBackground = 1;
 constexpr unsigned FirstCustomLobbyBackground = 2;

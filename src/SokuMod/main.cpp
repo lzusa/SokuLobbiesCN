@@ -330,7 +330,6 @@ unsigned opponentChatColor = 0x7FA6D9;
 unsigned ownChatColor = 0x90EE90;
 bool showTextBubbles = true;
 bool relativeRatingsEnabled = false;
-bool allowSpectators = true;
 bool defaultWideView = false;
 unsigned lobbyBackgroundMode = 0;
 unsigned relativeRatingMode = 0;
@@ -1081,7 +1080,6 @@ extern "C" __declspec(dllexport) bool Initialize(HMODULE hMyModule, HMODULE hPar
 	GetPrivateProfileStringW(L"Lobby", L"Host", L"pinkysmile.fr", servHostW, sizeof(servHost) / sizeof(*servHost), profilePath);
 	GetPrivateProfileStringW(L"Lobby", L"HostlistUrl", L"http://43.136.23.115:5500/games", hostlistUrlW, sizeof(hostlistUrlW) / sizeof(*hostlistUrlW), profilePath);
 	reportToKonni = GetPrivateProfileIntW(L"Lobby", L"ReportToKonni", 1, profilePath) != 0;
-	allowSpectators = GetPrivateProfileIntW(L"Lobby", L"AllowSpectators", 1, profilePath) != 0;
 	const auto oldBackgroundMode = GetPrivateProfileIntW(L"Lobby", L"SimpleLobbyBackground", 0, profilePath)
 		? SimpleLobbyBackground : 0u;
 	lobbyBackgroundMode = GetPrivateProfileIntW(L"Lobby", L"LobbyBackgroundMode", oldBackgroundMode, profilePath);
