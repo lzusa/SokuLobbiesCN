@@ -7,6 +7,7 @@
 
 
 #include "FireworksControl.hpp"
+#include "NoticeBoard.hpp"
 #include <mutex>
 #include <memory>
 #include <string>
@@ -103,6 +104,9 @@ private:
 	std::string _makeSpectatorSnapshot();
 	void _refreshAnnouncement();
 	std::string _infoContent;
+	NoticeBoard::Notice _notice;
+	void _updateNotice(NoticeBoard::Notice notice);
+	void _sendNotice(Connection &connection);
 	FireworksControl::State _fireworksState;
 	void _fireworksCmd(Connection *author,const std::vector<std::string> &args);
 	std::vector<std::string> _parseCommand(const std::string &msg);

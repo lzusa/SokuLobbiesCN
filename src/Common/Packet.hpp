@@ -65,6 +65,7 @@ namespace Lobbies
 		/* 10h */ HOSTPREF_PREFER_RANKED = 0x10,
 		/* 20h */ HOSTPREF_SHORT_MESSAGES = 0x20, // HELLO capability only
 		/* 40h */ HOSTPREF_MANSION_V2 = 0x40, // HELLO capability only
+		/* 80h */ HOSTPREF_NOTICE_BOARD = 0x80, // HELLO capability only
 	};
 
 	struct PlayerCustomization {

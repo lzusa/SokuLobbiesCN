@@ -27,6 +27,7 @@
 #include "LobbyData.hpp"
 #include "LobbyMenu.hpp"
 #include "LobbyShortcutNavigation.hpp"
+#include "NoticeBoard.hpp"
 
 class OptionsMenu;
 
@@ -328,6 +329,22 @@ private:
 	EscapeOwner _keyboardEscapeOwner = EscapeOwner::NATIVE_GAME;
 	SokuLib::Scene _keyboardEscapeScene = SokuLib::SCENE_TITLE;
 	bool _lobbyExitRequested = false;
+	struct Board {
+		NoticeBoard::Receiver receiver;
+		NoticeBoard::Notice notice;
+		std::filesystem::path receipt;
+		SokuLib::Vector2i pos{};
+		bool available = false, unread = false, open = false, nearPlayer = false;
+		size_t page = 0;
+		std::vector<std::wstring> lines;
+		SokuLib::DrawUtils::Sprite image;
+		struct Label { std::wstring text; SokuLib::DrawUtils::Sprite sprite; };
+		static constexpr size_t Rows = 13;
+		std::array<Label, Rows + 3> labels;
+	} _board;
+	void _receiveNotice(const std::string &frame);
+	void _processBoard(const Player &me, bool blocked);
+	void _renderBoardPanel();
 	bool _hostlistExitRequested = false;
 	std::atomic_bool _spectatorConnectPending{false};
     struct SpectatorRouteResult {

@@ -19,6 +19,7 @@ extern std::mutex logMutex;
 #endif
 #include <future>
 #include "Server.hpp"
+#include "NoticeFile.hpp"
 #include "LobbyNetwork.hpp"
 #include "ShortLobbyMessage.hpp"
 #include "OpponentChat.hpp"
@@ -381,6 +382,7 @@ void Server::_prepareConnectionHandlers(Connection &connection)
 		_state->requireOwner();
 		connection.spectatorEndpointCapable = false;
 		connection.fireworksCapable=false;
+		connection.noticeBoardCapable = (packet.settings.hostPref & Lobbies::HOSTPREF_NOTICE_BOARD) != 0;
 		connection.networkCapable=false;
 		connection.networkGradeDirty=false;
 		connection.opponentChatCapable=false;
@@ -443,6 +445,7 @@ void Server::_prepareConnectionHandlers(Connection &connection)
 		connection.send(&res, sizeof(res));
 		// send only the info content to the joining player
 		connection.send(&infoPacket, sizeof(infoPacket));
+		_sendNotice(connection);
 		// also send the short join announcement to the joining player
 		connection.send(&announcePacket, sizeof(announcePacket));
 
@@ -929,7 +932,28 @@ void Server::_refreshAnnouncement()
 	std::string content;
 	if (input) { char buffer[4096]; input.read(buffer, sizeof(buffer)); content.assign(buffer, static_cast<size_t>(input.gcount())); }
 	if (content.empty()) content = "公告：请注意以下规则\n1.请遵循对局礼仪，最后一局前请last，结束后请谢谢指教\n2.请勿随意esc，包括对局进行过程中和自己输了但对局为完全结束时\n3.请勿蹲起、鞭尸\n如果遇到了有关问题，请使用*report进行举报";
-	_state->invoke([&] { _infoContent = std::move(content); });
+	auto notice = NoticeBoard::readFile(directory ? std::filesystem::path(directory) / "notice-board.txt" : "notice-board.txt");
+	_state->invoke([&] {
+		_infoContent = std::move(content);
+		if (notice) _updateNotice(std::move(*notice));
+	});
+}
+
+void Server::_updateNotice(NoticeBoard::Notice notice)
+{
+	_state->requireOwner();
+	if (notice == _notice) return;
+	_notice = std::move(notice);
+	for (const auto &client : _recipients()) _sendNotice(*client);
+}
+
+void Server::_sendNotice(Connection &connection)
+{
+	if (!connection.noticeBoardCapable) return;
+	for (const auto &frame : _notice.frames()) {
+		Lobbies::PacketMessage packet{NoticeBoard::Channel, 0, frame};
+		connection.send(&packet, sizeof(packet));
+	}
 }
 
 void Server::_requestSpectatorEndpoints(MachineState &machine)

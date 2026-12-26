@@ -1,4 +1,5 @@
 #include "Server.hpp"
+#include "NoticeFile.hpp"
 #include "AsyncLog.hpp"
 #include <filesystem>
 #include <atomic>
@@ -62,6 +63,12 @@ struct ServerConnectionTestAccess {
 };
 
 struct ServerTestAccess {
+	static void publishNotice(Server &s, NoticeBoard::Notice notice) {
+		owner(s, [&] { s._updateNotice(std::move(notice)); });
+	}
+	static void joinNotice(Server &s, Connection &c) {
+		owner(s, [&] { c.noticeBoardCapable = true; s._sendNotice(c); });
+	}
     static void fireworks(Server &s,const std::vector<std::string> &args) { owner(s,[&] { s._fireworksCmd(nullptr,args); }); }
     static FireworksControl::State fireworksState(Server &s) { return owner(s,[&] { return s._fireworksState; }); }
     static bool fireworksAdminOnly() { return !Server::_commands.count("fireworks") && Server::_adminCommands.count("fireworks"); }
@@ -159,6 +166,61 @@ struct LobbyFixture {
 	}
 	~LobbyFixture() { ServerTestAccess::shutdown(server); }
 };
+
+static void noticeBoardUpdates()
+{
+	using namespace NoticeBoard;
+	const auto file = std::filesystem::temp_directory_path() /
+		("lobby-notice-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".txt");
+	require(readFile(file) == Notice{}, "missing notice should withdraw");
+	const std::string text = std::string(Chunk - 1, 'a') + u8"公告\r\n" + std::string(2000, 'z');
+	std::ofstream(file, std::ios::binary) << "\xef\xbb\xbf" << text;
+	const auto initial = readFile(file);
+	require(initial && initial->text == text, "notice BOM or UTF-8 lost");
+	std::filesystem::last_write_time(file, std::filesystem::last_write_time(file) + 5s);
+	const auto edited = readFile(file);
+	require(edited && edited->revision() != initial->revision(), "file time must invalidate read marker");
+	require(readFile(file)->revision() == edited->revision(), "unchanged notice invalidated read marker");
+	std::ofstream(file, std::ios::binary) << std::string(MaxBytes + 1, 'x');
+	require(!readFile(file), "oversized notice accepted");
+	std::ofstream(file, std::ios::binary) << "\xe4\xb8";
+	require(!readFile(file), "truncated UTF-8 accepted");
+	std::ofstream(file, std::ios::binary) << " \r\n";
+	require(readFile(file) == Notice{}, "blank notice should withdraw");
+	std::filesystem::remove(file);
+
+	LobbyFixture f;
+	Receiver receiver;
+	require(!receiver.accept("1 0 99999\nx") && !receiver.accept("1 1 2\nx"), "invalid notice frame accepted");
+	auto read = [&](const Notice &notice) {
+		std::optional<Notice> result;
+		for (const auto &frame : notice.frames()) {
+			require(!result, "partial notice published");
+			Lobbies::PacketMessage packet{0, 0, ""};
+			size_t offset = 0;
+			waitUntil([&] {
+				size_t received = 0;
+				f.p1.peer.receive(reinterpret_cast<char *>(&packet) + offset, sizeof(packet) - offset, received);
+				offset += received;
+				return offset == sizeof(packet);
+			});
+			require(packet.channelId == Channel && packet.playerId == 0 && frame == packet.message, "wrong notice frame");
+			result = receiver.accept(packet.message);
+		}
+		require(result == notice, "notice not reassembled");
+	};
+	ServerTestAccess::publishNotice(f.server, *initial);
+	ServerTestAccess::joinNotice(f.server, *f.a);
+	read(*initial);
+	ServerTestAccess::publishNotice(f.server, *initial);
+	ServerTestAccess::publishNotice(f.server, *edited);
+	read(*edited);
+	ServerTestAccess::publishNotice(f.server, {});
+	read({});
+	char byte;
+	size_t received = 0;
+	require(f.p2.peer.receive(&byte, 1, received) == sf::Socket::NotReady, "legacy player received notice");
+}
 
 static void spectatorEndpointCompatibility()
 {
@@ -1509,6 +1571,7 @@ int main(int argc, char **argv)
 	if (argc == 2 && std::string(argv[1]) == "--log-pipe-child") return logPipeChild();
 	if (argc == 2 && std::string(argv[1]) == "--network-benchmark") return networkBenchmark();
 	const std::vector<std::pair<const char *, std::function<void()>>> tests = {
+		{"notice board file, late join, refresh, withdrawal and legacy compatibility", noticeBoardUpdates},
         {"fireworks administrator commands, timeline bounds and late join state",fireworksControls},
 		{"chat opponent notices use the two battle seats", chatOpponentUsesBattleSeats},
 		{"network grade deltas, sign-on snapshot and compatibility refresh", networkGradePublication},

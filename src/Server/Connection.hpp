@@ -198,6 +198,7 @@ private:
 public:
 	std::function<LobbyInfo ()> onPing;
 	bool fireworksCapable = false;
+	bool noticeBoardCapable = false;
 	bool networkCapable = false;
 	bool networkGradeDirty = false;
 	bool opponentChatCapable = false;

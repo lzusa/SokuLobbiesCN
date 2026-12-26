@@ -87,7 +87,7 @@ void Connection::_sendHello()
 	Lobbies::PacketHello hello{soku2Info, version, this->_initParams.name, this->_initParams.player,
 		this->_initParams.settings, this->_pwd.value_or("")};
 	hello.settings.hostPref = static_cast<Lobbies::HostPreference>(
-		hello.settings.hostPref | Lobbies::HOSTPREF_SHORT_MESSAGES);
+		hello.settings.hostPref | Lobbies::HOSTPREF_SHORT_MESSAGES | Lobbies::HOSTPREF_NOTICE_BOARD);
 	if (lobbyData && lobbyData->hasBackground(Lobbies::LOBBY_BACKGROUND_MANSION_V2))
 		hello.settings.hostPref = static_cast<Lobbies::HostPreference>(
 			hello.settings.hostPref | Lobbies::HOSTPREF_MANSION_V2);

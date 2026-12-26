@@ -4,6 +4,7 @@
 #include "IdleTracking.hpp"
 #include "RatingRequestStatus.hpp"
 #include "RatingsJson.hpp"
+#include "NoticeReceipt.hpp"
 #include "RatingsRelayPolicy.hpp"
 #include "PublicIpLookupState.hpp"
 #include "HostPublicationPolicy.hpp"
@@ -452,6 +453,24 @@ static void nonblockingConnect() {
 	cleanup(); std::cout << "PASS loopback nonblocking connect and pre-connect cancellation\n";
 }
 
+static void noticeReceipts() {
+	using namespace NoticeBoard;
+	const auto directory = std::filesystem::temp_directory_path() /
+		("soku-notice-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	const auto path = receiptPath(directory, "lobby:6001/player");
+	const Notice first{-300, "first"};
+	require(!unread({}, path) && unread(first, path), "missing or new notice");
+	require(markRead(first, path) && !unread(first, path), "read state not persisted");
+	require(unread({-299, first.text}, path) && unread({-300, "replacement"}, path), "edited notice stayed read");
+	require(unread(first, receiptPath(directory, "lobby:6002/player")), "shared read state across servers");
+	require(unread(first, receiptPath(directory, "lobby:6001/other")), "shared read state across profiles");
+	std::ofstream(path) << first.revision();
+	require(unread(first, path), "partial read marker accepted");
+	std::filesystem::remove(path);
+	std::filesystem::remove(path.parent_path());
+	std::filesystem::remove(directory);
+}
+
 static void chatLogFile() {
 	const auto directory = std::filesystem::temp_directory_path() /
 		("sokulobbies-client-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -551,6 +570,7 @@ int main() {
 			try { parseRatingsJson(text); } catch (const std::exception &) { caught = true; }
 			require(caught, "invalid ratings response was not safely rejected");
 		}
+		noticeReceipts();
 		require(parseRatingsJson("{\"players\":[]}")["players"].is_array(), "valid ratings JSON rejected");
 		require(cumulativeWinPercent(parseRatingsJson(R"({"wins":63,"losses":27})")) == 70.0, "cumulative win rate");
 		require(cumulativeWinPercent(parseRatingsJson(R"({"wins":0,"losses":3})")) == 0.0, "winless player");

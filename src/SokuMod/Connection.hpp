@@ -148,6 +148,7 @@ public:
 	~Connection();
 	void startThread();
 	std::shared_ptr<Connection> freshTransport() const;
+	std::string noticeScope() const { return _host + ":" + std::to_string(_port) + "/" + _initParams.name; }
 	bool retryableFailure() const { return _retryableFailure.load(); }
 	bool receivedKick() const { return _receivedKick; }
 	void joinTimedOut();

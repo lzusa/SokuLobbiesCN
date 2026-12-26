@@ -989,7 +989,7 @@ bool Connection::_handlePacket(const Lobbies::PacketHello &packet, size_t &size)
 	this->_settings = packet.settings;
 	this->_shortMessages = (packet.settings.hostPref & Lobbies::HOSTPREF_SHORT_MESSAGES) != 0;
 	this->_settings.hostPref = static_cast<Lobbies::HostPreference>(
-		this->_settings.hostPref & ~(Lobbies::HOSTPREF_SHORT_MESSAGES | Lobbies::HOSTPREF_MANSION_V2));
+		this->_settings.hostPref & ~(Lobbies::HOSTPREF_SHORT_MESSAGES | Lobbies::HOSTPREF_MANSION_V2 | Lobbies::HOSTPREF_NOTICE_BOARD));
 	this->_player = packet.custom;
 	this->_realName = std::string(packet.name, strnlen(packet.name, sizeof(packet.name)));
 	if (!this->onJoin(

@@ -37,6 +37,7 @@
 #include "Utf8Name.hpp"
 #include "ClientPerformance.hpp"
 #include "NearbyRatingCards.hpp"
+#include "NoticeReceipt.hpp"
 #include "OptionsMenu.hpp"
 #include "LobbyNetwork.hpp"
 #include "OpponentChat.hpp"
@@ -282,6 +283,29 @@ static std::wstring messageBoxText(const std::string &text)
 static bool isRectVisible(int x, int y, int width, int height, int margin = 0)
 {
 	return x + width >= -margin && y + height >= -margin && x <= 640 + margin && y <= 480 + margin;
+}
+
+static void drawUnreadNoticeRim(SokuLib::DrawUtils::Sprite &sprite, int x, int y, int radius)
+{
+	// Keep the board's texture alpha, but draw a solid silhouette behind it.
+	auto *device = SokuLib::pd3dDev;
+	DWORD colorOp, colorArg;
+	if (FAILED(device->GetTextureStageState(0, D3DTSS_COLOROP, &colorOp)) ||
+		FAILED(device->GetTextureStageState(0, D3DTSS_COLORARG2, &colorArg)))
+		return;
+	const auto tint = sprite.tint;
+	device->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+	device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG2);
+	sprite.tint = SokuLib::Color{255, 83, 31, 255};
+	for (int dy : {-radius, 0, radius})
+		for (int dx : {-radius, 0, radius}) {
+			if (!dx && !dy) continue;
+			sprite.setPosition({x + dx, y + dy});
+			sprite.draw();
+		}
+	sprite.tint = tint;
+	device->SetTextureStageState(0, D3DTSS_COLOROP, colorOp);
+	device->SetTextureStageState(0, D3DTSS_COLORARG2, colorArg);
 }
 
 static bool naturalAliasLess(const std::string &left, const std::string &right)
@@ -653,6 +677,14 @@ InLobbyMenu::InLobbyMenu(LobbyMenu *menu, SokuLib::MenuConnect *parent, const st
 		this->_battleStatus[i].setPosition({174, 218});
 	}
 
+	if (!_board.image.texture.hasTexture()) {
+		const auto path = std::filesystem::path(profileFolderPath) / "assets/notice-board.png";
+		if (std::filesystem::exists(path)) {
+			_board.image.texture.loadFromFile(path.string().c_str());
+			const auto size = _board.image.texture.getSize();
+			_board.image.rect = {0, 0, static_cast<int>(size.x), static_cast<int>(size.y)};
+		}
+	}
 	if (!this->_chatSeat.texture.hasTexture())
 		this->_chatSeat.texture.loadFromFile((std::filesystem::path(profileFolderPath) / "assets/lobby/chat_seat.png").string().c_str());
 	this->_chatSeat.setSize({
@@ -800,6 +832,9 @@ InLobbyMenu::InLobbyMenu(LobbyMenu *menu, SokuLib::MenuConnect *parent, const st
 				lobbyData->elevators[elevator.skin]
 			);
 		this->_background = r.bg;
+		_board.available = bg.mansionV2;
+		_board.pos = {bg.startX - 164, bg.platforms[bg.startPlatform].pos.y};
+		_board.receipt = NoticeBoard::receiptPath(profileFolderPath, _connection->noticeScope());
 		this->_currentPlatform = bg.startPlatform;
 		this->_connection->getMe()->pos.x = bg.startX;
 		this->_connection->getMe()->pos.y = bg.platforms[bg.startPlatform].pos.y;
@@ -846,6 +881,10 @@ InLobbyMenu::InLobbyMenu(LobbyMenu *menu, SokuLib::MenuConnect *parent, const st
 		this->_openMessageBox(23, localizeLobbyMessage(msg), chineseLanguage ? "服务器通知" : "Notification from server", MB_ICONINFORMATION);
 	};
 	this->_connection->onMsg = [this](int32_t channel, int32_t player, const std::string &msg, const std::string &senderName){
+		if (channel == NoticeBoard::Channel) {
+			if (!player && _board.available) _receiveNotice(msg);
+			return;
+		}
         if(player==0 && msg.find("__fwcap")!=std::string::npos && msg.find("Unknown command")!=std::string::npos) return;
 		if (channel == OpponentChat::Channel) {
 			uint32_t id;
@@ -1095,6 +1134,10 @@ void InLobbyMenu::_resetLobbySession(bool inLobby)
 	_arcadeMembership = {};
 	_elevatorCtr = _translateAnimation = 0;
 	_elevatorOut = _freeCamera = _changeCardHeld = false;
+	_board.receiver = {};
+	_board.notice = {};
+	_board.lines.clear();
+	_board.available = _board.open = _board.unread = _board.nearPlayer = false;
 	_insideElevator.clear();
 	_playersInsideElevator.clear();
 	_playersById.clear();
@@ -1404,6 +1447,126 @@ void InLobbyMenu::_()
 	messageBox->active = false;
 }
 
+void InLobbyMenu::_receiveNotice(const std::string &frame)
+{
+	auto next = _board.receiver.accept(frame);
+	if (!next || *next == _board.notice) return;
+	_board.notice = std::move(*next);
+	_board.lines.clear();
+	_board.page = 0;
+	// A replacement must be explicitly opened, even if the previous page was visible.
+	_board.open = false;
+	_board.unread = NoticeBoard::unread(_board.notice, _board.receipt);
+}
+
+void InLobbyMenu::_processBoard(const Player &me, bool blocked)
+{
+	auto &b = _board;
+	b.nearPlayer = b.available && !blocked && !_freeCamera && !_currentElevator && !_currentMachine &&
+		!_editingText && !_emotePickerOpen && !_quickMessageMenuOpen && _canOpenShortcuts() &&
+		static_cast<int>(me.pos.y) == b.pos.y && std::abs(static_cast<int>(me.pos.x) - b.pos.x) <= 54;
+	const auto &input = SokuLib::inputMgrs.input;
+	if (!b.open) {
+		if (!b.nearPlayer || input.a != 1 || std::chrono::steady_clock::now() < _nextArcadeActionAt) return;
+		b.open = true;
+		b.page = 0;
+		playSound(0x28);
+		return;
+	}
+	if (input.b == 1) {
+		b.open = false;
+		_nextArcadeActionAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+		playSound(0x29);
+	} else if ((input.verticalAxis == 1 || input.horizontalAxis == 1) && (b.page + 1) * Board::Rows < b.lines.size()) {
+		++b.page;
+		playSound(0x27);
+	} else if ((input.verticalAxis == -1 || input.horizontalAxis == -1) && b.page) {
+		--b.page;
+		playSound(0x27);
+	}
+}
+
+void InLobbyMenu::_renderBoardPanel()
+{
+	auto &b = _board;
+	if (!b.available || _hostlist || _shortcuts.visible || (!b.open && !b.nearPlayer)) return;
+	using Color = SokuLib::Color;
+	const Color gold{255, 218, 151, 255}, ivory{251, 239, 219, 255};
+	auto box = [](int x, int y, unsigned w, unsigned h, Color fill, Color border) {
+		SokuLib::DrawUtils::RectangleShape rect;
+		rect.setPosition({x, y});
+		rect.setSize({w, h});
+		rect.setFillColor(fill);
+		rect.setBorderColor(border);
+		rect.draw();
+	};
+	auto label = [&](size_t index, const std::wstring &text, int x, int y, int height, Color color) {
+		auto &cached = b.labels[index];
+		auto &sprite = cached.sprite;
+		if (cached.text != text || !sprite.texture.hasTexture()) {
+			int texture = 0;
+			SokuLib::Vector2i size;
+			if (!createTextTexture(texture, text.c_str(), lobbyData->getFont(height), {520, 26}, &size))
+				return false;
+			sprite.texture.setHandle(texture, {520, 26});
+			sprite.rect = {0, 0, size.x, size.y};
+			sprite.setSize(size.to<unsigned>());
+			cached.text = text;
+		}
+		sprite.setPosition({x < 0 ? 320 - static_cast<int>(sprite.getSize().x) / 2 : x, y});
+		sprite.tint = color;
+		sprite.draw();
+		return true;
+	};
+	if (!b.open) {
+		box(245, 8, 150, 24, {66, 27, 39, 238}, {190, 137, 86, 255});
+		label(0, chineseLanguage ? L"A  查看公告" : L"A  View notices", -1, 12, 14, ivory);
+		return;
+	}
+	if (b.lines.empty() && !b.notice.text.empty()) {
+		auto text = convertEncoding<char, wchar_t, UTF8Decode, UTF16Encode>(b.notice.text);
+		std::replace(text.begin(), text.end(), L'\t', L' ');
+		std::wistringstream paragraphs(text);
+		std::wstring line;
+		while (std::getline(paragraphs, line)) {
+			if (!line.empty() && line.back() == L'\r') line.pop_back();
+			if (line.empty()) b.lines.emplace_back();
+			for (size_t start = 0; start < line.size();) {
+				auto fit = getTextFit(line.c_str() + start, lobbyData->getFont(16), 488);
+				if (!fit) fit = 1;
+				const auto last = line[start + fit - 1];
+				if (last >= 0xD800 && last <= 0xDBFF && start + fit < line.size()) {
+					if (fit == 1) ++fit;
+					else --fit;
+				}
+				b.lines.push_back(line.substr(start, fit));
+				start += fit;
+			}
+		}
+	}
+	const size_t pages = (std::max)(size_t{1}, (b.lines.size() + Board::Rows - 1) / Board::Rows);
+	box(0, 0, 640, 480, {6, 7, 16, 112}, {6, 7, 16, 112});
+	box(48, 48, 544, 384, {33, 24, 35, 252}, {204, 151, 90, 255});
+	box(50, 50, 540, 43, {96, 34, 49, 255}, {96, 34, 49, 255});
+	label(1, chineseLanguage ? L"大厅公告" : L"Lobby notices", 74, 60, 18, gold);
+	label(2, std::to_wstring(b.page + 1) + L" / " + std::to_wstring(pages), 494, 63, 14, gold);
+	bool drawn = true;
+	if (b.lines.empty())
+		label(3, chineseLanguage ? L"暂无公告" : L"No notices", -1, 220, 16, ivory);
+	for (size_t i = 0; i < Board::Rows; ++i) {
+		const auto row = b.page * Board::Rows + i;
+		if (row >= b.lines.size()) break;
+		if (b.lines[row].find_first_not_of(L" ") != std::wstring::npos)
+			drawn &= label(3 + i, b.lines[row], 74, 104 + static_cast<int>(i) * 22, 16, ivory);
+	}
+	label(0, chineseLanguage ? L"方向键 翻页      B / Esc 返回" : L"Arrows  Page      B / Esc  Back", -1, 401, 14, gold);
+	if (b.unread && drawn && b.page + 1 == pages) {
+		b.unread = false;
+		if (!NoticeBoard::markRead(b.notice, b.receipt))
+			fprintf(stderr, "Could not save notice board read status\n");
+	}
+}
+
 int InLobbyMenu::onProcess()
 {
 	ClientPerformance::Scope performance(ClientPerformance::Stage::LobbyUpdate);
@@ -1424,6 +1587,7 @@ int InLobbyMenu::onProcess()
 		}
 		if (!this->_connection->isInit()) return _processJoining();
 
+		const bool wasReading = _board.open;
 		const auto previousShortcuts = this->_shortcuts;
 		this->routePendingHotkeys();
 		const bool shortcutInput = previousShortcuts.visible || this->_shortcuts.visible;
@@ -1530,6 +1694,9 @@ int InLobbyMenu::onProcess()
 
 		auto &bg = lobbyData->backgrounds[this->_background];
 
+		_processBoard(*me, shortcutInput || (wasReading && !_board.open));
+		if (wasReading || _board.open)
+			SokuLib::inputMgrs.input = {};
 		const bool changeCardHeld = SokuLib::inputMgrs.input.changeCard != 0;
 		const bool cameraControlsAllowed = !this->_editingText && !this->_emotePickerOpen && !this->_quickMessageMenuOpen && !shortcutInput;
 		if (cameraControlsAllowed && changeCardHeld && !this->_changeCardHeld)
@@ -1958,6 +2125,12 @@ int InLobbyMenu::onRender()
 		this->_textureTimeRemaining = (std::max)(std::chrono::steady_clock::duration::zero(),
 			this->_textureDeadline - std::chrono::steady_clock::now());
 
+		if (_hostlist && _currentMachine && _currentMachine->id == UINT32_MAX) {
+			_renderMachineOverlay();
+			_renderShortcuts();
+			return 0;
+		}
+
 		auto &bg = lobbyData->backgrounds[this->_background];
 
 		SokuLib::DrawUtils::RectangleShape rect2;
@@ -2150,6 +2323,18 @@ int InLobbyMenu::onRender()
 				machine.currentAnim->sprite.setSize(s2);
 
 				machine.mutex.unlock();
+			}
+			if (_board.available && _board.image.texture.hasTexture()) {
+				const int size = static_cast<int>(104 * _zoom);
+				const int x = static_cast<int>(_translate.x + _board.pos.x * _zoom) - size / 2;
+				const int y = static_cast<int>(_translate.y + _board.pos.y * _zoom) - size;
+				if (isRectVisible(x, y, size, size, 3)) {
+					_board.image.setSize({static_cast<unsigned>(size), static_cast<unsigned>(size)});
+					if (_board.unread)
+						drawUnreadNoticeRim(_board.image, x, y, static_cast<int>(3 * _zoom + 0.5f));
+					_board.image.setPosition({x, y});
+					drawRooftopProp(_board.image, static_cast<float>(_board.pos.y));
+				}
 			}
 			for (auto &elevator : this->_elevators) {
 				if (elevator.links.hidden)
@@ -2626,10 +2811,9 @@ int InLobbyMenu::onRender()
 		this->_renderRelativeRatings();
 		this->_translate = oldTranslate;
 		this->_zoom = elevatorZoom;
-		if (this->_currentMachine)
-			this->_renderMachineOverlay();
 		if (!this->_hostlist)
 			this->renderChat();
+		_renderBoardPanel();
 		this->_renderShortcuts();
 	} catch (std::exception &e) {
 		MessageBoxA(
@@ -3803,7 +3987,7 @@ void InLobbyMenu::_inputBoxUpdate(bool blockChatInput)
 	std::lock_guard<std::mutex> lock_(this->keyTimersMutex);
 	this->_processHotkeyEvents();
 	bool openBattleChat = false;
-	if (this->_shortcuts.visible && !this->_emotePickerOpen && !this->_quickMessageMenuOpen) {
+	if (_board.open || (this->_shortcuts.visible && !this->_emotePickerOpen && !this->_quickMessageMenuOpen)) {
 		memset(this->keysPressed, 0, sizeof(this->keysPressed));
 		return;
 	}
@@ -4282,6 +4466,15 @@ void InLobbyMenu::_processHotkeyEvents()
 		if (!event.pressed)
 			continue;
 
+		if (_board.open) {
+			if (event.key == VK_ESCAPE) {
+				_consumeEscape(event);
+				_board.open = false;
+				_nextArcadeActionAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+				playSound(0x29);
+			}
+			continue;
+		}
 		if (event.key == VK_F1 || event.key == VK_F2) {
 			const bool inLobby = SokuLib::sceneId == SokuLib::SCENE_TITLE &&
 				SokuLib::newSceneId == SokuLib::SCENE_TITLE;
@@ -6336,6 +6529,7 @@ void InLobbyMenu::_renderPrivateMessageCompletions()
 InLobbyMenu::EscapeOwner InLobbyMenu::_classifyEscapeOwner() const
 {
 	if (
+		this->_board.open ||
 		this->_editingText ||
 		this->_shortcuts.visible ||
 		this->_emotePickerOpen ||
@@ -6399,7 +6593,7 @@ void InLobbyMenu::setMappedEscapeDown(bool down)
 		return;
 
 	// B/X only becomes Back while a lobby panel owns the controls.
-	if (!this->_emotePickerOpen && !this->_shortcuts.visible) {
+	if (!this->_emotePickerOpen && !this->_shortcuts.visible && !_board.open) {
 		this->_mappedEscapeGeneration = 0;
 		return;
 	}
@@ -6457,10 +6651,21 @@ void InLobbyMenu::_updateMessageSprite(SokuLib::Vector2i pos, unsigned int remai
 
 void InLobbyMenu::_renderMachineOverlay()
 {
-	if (this->_currentMachine->id != UINT32_MAX)
-		return;
-	this->_hostlist->render();
-	this->_currentMachine->skin.overlay.draw();
+	// The enlarged cabinet has transparent corners. Cover the whole viewport,
+	// including fractional edge pixels, before rendering the inset screen.
+	SokuLib::DrawUtils::RectangleShape backing;
+	backing.setPosition({-2, -2});
+	backing.setSize({644, 484});
+	const SokuLib::Color walnut{48, 29, 33, 255};
+	backing.setFillColor(walnut);
+	backing.setBorderColor(walnut);
+	backing.draw();
+	_hostlist->render();
+	auto &skin = _currentMachine->skin;
+	const bool plain = skin.plainTexture.hasTexture() && skin.plainTexture.getSize() == skin.overlay.texture.getSize();
+	if (plain) skin.overlay.texture.swap(skin.plainTexture);
+	skin.overlay.draw();
+	if (plain) skin.overlay.texture.swap(skin.plainTexture);
 }
 
 
